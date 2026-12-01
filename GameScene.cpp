@@ -169,15 +169,6 @@ void GameScene::Initialize() {
 
 	cameraController_ = new CameraController();
 	cameraController_->Initialize();
-
-	CameraController::Rect cameraArea = {
-	    0.0f,
-	    100.0f,
-	    0.0f,
-	    20.0f,
-	};
-
-	cameraController_->SetMovableArea(cameraArea);
 	cameraController_->SetTarget(player_);
 	cameraController_->Reset();
 
@@ -253,20 +244,22 @@ void GameScene::Update() {
 		}
 	}
 
+	// デバッグ表示中も追従位置を更新し、通常視点へ戻せるようにする。
+	cameraController_->Update();
+
 	if (isDebugCameraActive_) {
 
 		debugCamera_->Update();
 		camera_.matView = debugCamera_->GetCamera().matView;
 		camera_.matProjection = debugCamera_->GetCamera().matProjection;
-		camera_.TransferMatrix();
 
 	} else {
 
-		cameraController_->Update();
 		camera_.matView = cameraController_->GetCamera().matView;
 		camera_.matProjection = cameraController_->GetCamera().matProjection;
-		camera_.TransferMatrix();
 	}
+
+	camera_.TransferMatrix();
 
 	CheckAllCollisions();
 }
