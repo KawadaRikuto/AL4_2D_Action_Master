@@ -150,13 +150,13 @@ void GameScene::Initialize() {
 	debugCamera_->SetFarZ(1000.0f);
 
 	player_ = new Player();
-	const KamataEngine::Vector3 playerPosition = mapChipField_->GetMapChipPositionByIndex(10, 16);
+	const KamataEngine::Vector3 playerPosition = mapChipField_->GetMapChipPositionByIndex(24, 17);
 
 	player_->Initialize(model_, &camera_, playerPosition);
 	player_->SetMapChipField(mapChipField_);
 
-	enemySpawnY_ = mapChipField_->GetMapChipPositionByIndex(10, 18).y;
-	mapChipField_->UpdateFlowField(playerPosition, enemySpawnY_);
+	enemySpawnY_ = playerPosition.y;
+	mapChipField_->UpdateFlowField(playerPosition);
 
 	SpawnEnemy({playerPosition.x + 13.0f, enemySpawnY_, playerPosition.z + 8.0f}, Enemy::DetectionMode::kRadius);
 	SpawnEnemy({playerPosition.x - 5.0f, enemySpawnY_, playerPosition.z + 2.0f}, Enemy::DetectionMode::kFieldOfView);
@@ -182,7 +182,24 @@ void GameScene::Initialize() {
 	skydome_ = new Skydome();
 	skydome_->Initialize(modelSkydome_, &camera_);
 
-	GenerateBlocks();
+GenerateBlocks();
+
+floorTransform_.Initialize();
+floorTransform_.translation_ = {
+    (MapChipField::kNumBlockHorizontal - 1) * 0.5f,
+    -0.55f,
+    (MapChipField::kNumBlockVertical - 1) * 0.5f,
+};
+floorTransform_.scale_ = {
+    static_cast<float>(MapChipField::kNumBlockHorizontal),
+    0.10f,
+    static_cast<float>(MapChipField::kNumBlockVertical),
+};
+UpdateWorldTransform(floorTransform_);
+floorColor_.Initialize();
+floorColor_.SetColor({0.23f, 0.39f, 0.52f, 1.0f});
+slowColor_.Initialize();
+slowColor_.SetColor({0.56f, 0.34f, 0.17f, 1.0f});
 	laserTransform_.Initialize();
 	shotTransform_.Initialize();
 	attackColor_.Initialize();
@@ -301,26 +318,31 @@ void GameScene::UpdateEnemySpawning(const KamataEngine::Matrix4x4& viewProjectio
 }
 
 void GameScene::GenerateBlocks() {
-	worldTransformBlocks_.resize(MapChipField::kNumBlockVertical);
+worldTransformBlocks_.resize(MapChipField::kNumBlockVertical);
 
-	for (auto& blockLine : worldTransformBlocks_) {
-		blockLine.resize(MapChipField::kNumBlockHorizontal);
-	}
+for (uint32_t z = 0; z < MapChipField::kNumBlockVertical; ++z) {
+auto& row = worldTransformBlocks_[z];
+row.resize(MapChipField::kNumBlockHorizontal);
 
-	for (uint32_t y = 0; y < MapChipField::kNumBlockVertical; ++y) {
-		for (uint32_t x = 0; x < MapChipField::kNumBlockHorizontal; ++x) {
-			if (mapChipField_->GetMapChipTypeByIndex(x, y) != MapChipType::kBlock) {
-				continue;
-			}
-
-			auto*& block = worldTransformBlocks_[y][x];
-			block = new KamataEngine::WorldTransform();
-			block->Initialize();
-			block->translation_ = mapChipField_->GetMapChipPositionByIndex(x, y);
-		}
-	}
+for (uint32_t x = 0; x < MapChipField::kNumBlockHorizontal; ++x) {
+const MapChipType type = mapChipField_->GetMapChipTypeByIndex(x, z);
+if (type == MapChipType::kBlank) {
+continue;
 }
 
+auto*& block = row[x];
+block = new KamataEngine::WorldTransform();
+block->Initialize();
+block->translation_ = mapChipField_->GetMapChipPositionByIndex(x, z);
+
+if (type == MapChipType::kSlow) {
+block->translation_.y = -0.51f;
+block->scale_ = {1.0f, 0.04f, 1.0f};
+}
+UpdateWorldTransform(*block);
+}
+}
+}
 void GameScene::Update() {
 #ifdef _DEBUG
 	if (KamataEngine::Input::GetInstance()->TriggerKey(DIK_TAB)) {
@@ -330,7 +352,7 @@ void GameScene::Update() {
 
 	if (player_) {
 		player_->Update();
-		mapChipField_->UpdateFlowField(player_->GetWorldTransform().translation_, enemySpawnY_);
+		mapChipField_->UpdateFlowField(player_->GetWorldTransform().translation_);
 	}
 
 	for (Enemy* enemy : enemies_) {
@@ -347,13 +369,6 @@ void GameScene::Update() {
 		skydome_->Update();
 	}
 
-	for (auto& blockLine : worldTransformBlocks_) {
-		for (KamataEngine::WorldTransform* block : blockLine) {
-			if (block) {
-				UpdateWorldTransform(*block);
-			}
-		}
-	}
 
 	cameraController_->Update();
 
@@ -406,13 +421,20 @@ void GameScene::Draw() {
 		deathParticles_->Draw();
 	}
 
-	for (auto& blockLine : worldTransformBlocks_) {
-		for (KamataEngine::WorldTransform* block : blockLine) {
-			if (block) {
-				modelBlock_->Draw(*block, camera_);
-			}
-		}
-	}
+modelBlock_->Draw(floorTransform_, camera_, &floorColor_);
+
+for (uint32_t z = 0; z < MapChipField::kNumBlockVertical; ++z) {
+for (uint32_t x = 0; x < MapChipField::kNumBlockHorizontal; ++x) {
+auto* block = worldTransformBlocks_[z][x];
+if (block) {
+if (mapChipField_->GetMapChipTypeByIndex(x, z) == MapChipType::kSlow) {
+modelBlock_->Draw(*block, camera_, &slowColor_);
+} else {
+modelBlock_->Draw(*block, camera_);
+}
+}
+}
+}
 
 	// 読み込み済みの敵モデルをアイテムの仮表示に使う。
 	for (ScoreItem& item : scoreItems_) {
@@ -437,19 +459,26 @@ void GameScene::InitializeScoreItems(const KamataEngine::Vector3& playerStart) {
 	scoreItemColor_.Initialize();
 	scoreItemColor_.SetColor({1.0f, 0.72f, 0.14f, 1.0f});
 
-	// 現在の左右移動で全て回収できるように配置する。
-	for (float offsetX : {4.0f, 6.5f, 12.0f, 17.0f, 22.0f}) {
-		ScoreItem& item = scoreItems_.emplace_back();
-		item.transform.Initialize();
-		item.transform.translation_ = {
-		    playerStart.x + offsetX,
-		    enemySpawnY_,
-		    playerStart.z,
-		};
-		item.transform.scale_ = {0.45f, 0.45f, 0.45f};
-		item.transform.rotation_.z = std::numbers::pi_v<float> / 4.0f;
-		UpdateWorldTransform(item.transform);
-	}
+constexpr Vector2 offsets[] = {
+    {4.0f, 3.0f}, {-6.0f, 5.0f}, {8.0f, -6.0f},
+    {-10.0f, -7.0f}, {12.0f, 9.0f},
+};
+
+for (const auto& offset : offsets) {
+const Vector3 position{
+    playerStart.x + offset.x, playerStart.y, playerStart.z + offset.y,
+};
+if (!mapChipField_->IsFlowWalkable(position)) {
+continue;
+}
+
+ScoreItem& item = scoreItems_.emplace_back();
+item.transform.Initialize();
+item.transform.translation_ = position;
+item.transform.scale_ = {0.45f, 0.45f, 0.45f};
+item.transform.rotation_.z = std::numbers::pi_v<float> / 4.0f;
+UpdateWorldTransform(item.transform);
+}
 
 	scoreUiPosition_ = {
 	    static_cast<float>(WinApp::kWindowWidth) - 100.0f,
@@ -655,50 +684,55 @@ GameScene::~GameScene() {
 }
 
 void GameScene::UpdateWallAttack() {
-	using namespace KamataEngine;
-	auto* input = Input::GetInstance();
-	const Vector3 start = player_->GetWorldTransform().translation_;
+using namespace KamataEngine;
 
-	if (input->PushKey(DIK_LEFT)) {
-		attackFacingX_ = -1.0f;
-	}
-	if (input->PushKey(DIK_RIGHT)) {
-		attackFacingX_ = 1.0f;
-	}
+auto* input = Input::GetInstance();
+const Vector3 start = player_->GetWorldPosition();
+const Vector3 facing = player_->GetFacing();
 
-	if (laserFrames_ > 0) {
-		--laserFrames_;
-	}
-	if (input->TriggerKey(DIK_Z)) {
-		const float reach = attackFacingX_ * 30.0f;
-		const Vector3 end{start.x + reach, start.y, start.z};
-		const float beamLength = 30.0f * mapChipField_->RaycastBlocks(start, end).value_or(1.0f);
-		laserFrames_ = 0;
-		if (beamLength > 0.001f) {
-			laserTransform_.translation_ = {start.x + attackFacingX_ * beamLength * 0.5f, start.y, start.z};
-			laserTransform_.scale_ = {beamLength, 0.06f, 0.06f};
-			UpdateWorldTransform(laserTransform_);
-			laserFrames_ = 8;
-		}
-	}
+if (laserFrames_ > 0) {
+--laserFrames_;
+}
 
-	if (shotFrames_ > 0) {
-		Vector3& position = shotTransform_.translation_;
-		const Vector3 next{position.x + shotVelocityX_, position.y, position.z};
-		--shotFrames_;
-		if (mapChipField_->RaycastBlocks(position, next)) {
-			shotFrames_ = 0;
-		} else {
-			position = next;
-			UpdateWorldTransform(shotTransform_);
-		}
-	}
+if (input->TriggerKey(DIK_Z)) {
+constexpr float kRange = 30.0f;
+const Vector3 end{
+    start.x + facing.x * kRange, start.y, start.z + facing.z * kRange,
+};
+const float length = kRange * mapChipField_->RaycastBlocks(start, end).value_or(1.0f);
+laserFrames_ = 0;
 
-	if (input->TriggerKey(DIK_X) && !mapChipField_->RaycastBlocks(start, start)) {
-		shotVelocityX_ = attackFacingX_ * 1.5f;
-		shotTransform_.translation_ = start;
-		shotTransform_.scale_ = {0.15f, 0.15f, 0.15f};
-		UpdateWorldTransform(shotTransform_);
-		shotFrames_ = 25;
-	}
+if (length > 0.001f) {
+laserTransform_.translation_ = {
+    start.x + facing.x * length * 0.5f,
+    start.y,
+    start.z + facing.z * length * 0.5f,
+};
+laserTransform_.rotation_.y = std::atan2(facing.x, facing.z);
+laserTransform_.scale_ = {0.06f, 0.06f, length};
+UpdateWorldTransform(laserTransform_);
+laserFrames_ = 8;
+}
+}
+
+if (shotFrames_ > 0) {
+auto& position = shotTransform_.translation_;
+const Vector3 next{position.x + shotVelocity_.x, position.y, position.z + shotVelocity_.z};
+--shotFrames_;
+
+if (mapChipField_->RaycastBlocks(position, next)) {
+shotFrames_ = 0;
+} else {
+position = next;
+UpdateWorldTransform(shotTransform_);
+}
+}
+
+if (input->TriggerKey(DIK_X) && !mapChipField_->RaycastBlocks(start, start)) {
+shotVelocity_ = {facing.x * 1.5f, 0.0f, facing.z * 1.5f};
+shotTransform_.translation_ = start;
+shotTransform_.scale_ = {0.15f, 0.15f, 0.15f};
+UpdateWorldTransform(shotTransform_);
+shotFrames_ = 25;
+}
 }

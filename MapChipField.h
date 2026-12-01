@@ -44,14 +44,14 @@ public:
 	};
 
 	// ブロックの個数
-	static inline const uint32_t kNumBlockVertical = 20;
-	static inline const uint32_t kNumBlockHorizontal = 100;
+	static inline const uint32_t kNumBlockVertical = 36;
+	static inline const uint32_t kNumBlockHorizontal = 48;
 
 	/// <summary>
 	/// マップチップデータをリセットする
 	/// </summary>
 	void ResetMapChipData();
-	void UpdateFlowField(const KamataEngine::Vector3& target, float height);
+	void UpdateFlowField(const KamataEngine::Vector3& target);
 	std::optional<KamataEngine::Vector3> GetFlowWaypoint(const KamataEngine::Vector3& position, const KamataEngine::Vector3& target) const;
 	bool IsFlowWalkable(const KamataEngine::Vector3& position) const;
 	std::optional<float> RaycastBlocks(const KamataEngine::Vector3& start, const KamataEngine::Vector3& end) const;
@@ -89,14 +89,9 @@ private:
 	// マップチップデータ
 	MapChipData mapChipData_;
 
-	// 既存の出現半径40を収めるため、CSVの外周にも余白を持つ。
-	static constexpr int kFlowPadding = 48;
-	static constexpr int kFlowWidth = static_cast<int>(kNumBlockHorizontal) + 2 * kFlowPadding;
-	static constexpr int kFlowDepth = 2 * kFlowPadding + 1;
-	int GetFlowIndex(const KamataEngine::Vector3& position) const;
+static constexpr int kFlowWidth = static_cast<int>(kNumBlockHorizontal);
+static constexpr int kFlowDepth = static_cast<int>(kNumBlockVertical);	int GetFlowIndex(const KamataEngine::Vector3& position) const;
 	int GetFlowCost(int index) const;
 	int flowGoal_ = -1;
-	float flowHeight_ = 0.0f;
-	int flowRow_ = -1;
 	std::vector<int> flowNext_;
 };

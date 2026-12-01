@@ -48,8 +48,10 @@ private:
 	KamataEngine::WorldTransform laserTransform_;
 	KamataEngine::WorldTransform shotTransform_;
 	KamataEngine::ObjectColor attackColor_;
-	float attackFacingX_ = 1.0f;
-	float shotVelocityX_ = 0.0f;
+KamataEngine::Vector3 shotVelocity_{};
+KamataEngine::WorldTransform floorTransform_;
+KamataEngine::ObjectColor floorColor_;
+KamataEngine::ObjectColor slowColor_;
 	int laserFrames_ = 0;
 	int shotFrames_ = 0;
 

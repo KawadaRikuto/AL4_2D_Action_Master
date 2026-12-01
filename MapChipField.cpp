@@ -95,56 +95,34 @@ MapChipType MapChipField::GetMapChipTypeByIndex(uint32_t xIndex, uint32_t yIndex
 	return mapChipData_.data[yIndex][xIndex];
 }
 
-KamataEngine::Vector3 MapChipField::GetMapChipPositionByIndex(uint32_t xIndex, uint32_t yIndex) {
-
-	KamataEngine::Vector3 position = {};
-
-	position.x = kBlockWidth * xIndex;
-
-	position.y = kBlockHeight * (static_cast<float>(kNumBlockVertical - 1) - static_cast<float>(yIndex));
-
-	position.z = 0.0f;
-
-	return position;
+KamataEngine::Vector3 MapChipField::GetMapChipPositionByIndex(uint32_t xIndex, uint32_t zIndex) {
+return {static_cast<float>(xIndex), 0.0f, static_cast<float>(zIndex)};
 }
 
-MapChipField::IndexSet MapChipField::GetMapChipIndexSetByPosition(const KamataEngine::Vector3& position) {
+MapChipField::IndexSet MapChipField::GetMapChipIndexSetByPosition(
+    const KamataEngine::Vector3& position) {
+const float x = std::floor(position.x + 0.5f);
+const float z = std::floor(position.z + 0.5f);
+IndexSet index{kNumBlockHorizontal, kNumBlockVertical};
 
-	const float column = std::floor((position.x + kBlockWidth / 2.0f) / kBlockWidth);
-	const float rowFromBottom = std::floor((position.y + kBlockHeight / 2.0f) / kBlockHeight);
-	IndexSet indexSet{kNumBlockHorizontal, kNumBlockVertical};
-	if (column >= 0.0f && column < static_cast<float>(kNumBlockHorizontal)) {
-		indexSet.xIndex = static_cast<uint32_t>(column);
-	}
-	if (rowFromBottom >= 0.0f && rowFromBottom < static_cast<float>(kNumBlockVertical)) {
-		indexSet.yIndex = kNumBlockVertical - 1 - static_cast<uint32_t>(rowFromBottom);
-	}
-	return indexSet;
+if (x >= 0.0f && x < kNumBlockHorizontal) {
+index.xIndex = static_cast<uint32_t>(x);
+}
+if (z >= 0.0f && z < kNumBlockVertical) {
+index.yIndex = static_cast<uint32_t>(z);
+}
+return index;
 }
 
-MapChipField::Rect MapChipField::GetRectByIndex(uint32_t xIndex, uint32_t yIndex) {
-
-	// 指定ブロックの中心座標を取得する
-	KamataEngine::Vector3 center = GetMapChipPositionByIndex(xIndex, yIndex);
-
-	Rect rect;
-
-	rect.left = center.x - kBlockWidth / 2.0f;
-
-	rect.right = center.x + kBlockWidth / 2.0f;
-
-	rect.bottom = center.y - kBlockHeight / 2.0f;
-
-	rect.top = center.y + kBlockHeight / 2.0f;
-
-	return rect;
+MapChipField::Rect MapChipField::GetRectByIndex(uint32_t xIndex, uint32_t zIndex) {
+const auto center = GetMapChipPositionByIndex(xIndex, zIndex);
+return {center.x - 0.5f, center.x + 0.5f, center.z - 0.5f, center.z + 0.5f};
 }
-
 std::optional<float> MapChipField::RaycastBlocks(const KamataEngine::Vector3& start, const KamataEngine::Vector3& end) const {
 	// ブロック中心を整数座標からセルの中央へ移す。
 	const std::array<double, 3> origin{start.x / kBlockWidth + 0.5, start.y / kBlockHeight + 0.5, start.z + 0.5};
 	const std::array<double, 3> finish{end.x / kBlockWidth + 0.5, end.y / kBlockHeight + 0.5, end.z + 0.5};
-	const std::array<int, 3> size{static_cast<int>(kNumBlockHorizontal), static_cast<int>(kNumBlockVertical), 1};
+	const std::array<int, 3> size{static_cast<int>(kNumBlockHorizontal), 1, static_cast<int>(kNumBlockVertical)};
 	std::array<double, 3> delta{};
 	std::array<double, 3> next{};
 	std::array<int, 3> boundary{};
@@ -182,8 +160,8 @@ std::optional<float> MapChipField::RaycastBlocks(const KamataEngine::Vector3& st
 			low[axis] = (std::max)(0, static_cast<int>(std::ceil(coord - epsilon)) - 1);
 			high[axis] = (std::min)(size[axis] - 1, static_cast<int>(std::floor(coord + epsilon)));
 		}
-		for (int y = low[1]; y <= high[1]; ++y) {
-			const auto row = kNumBlockVertical - 1 - static_cast<uint32_t>(y);
+		for (int z = low[2]; z <= high[2]; ++z) {
+const auto row = static_cast<uint32_t>(z);
 			if (row >= mapChipData_.data.size()) {
 				continue;
 			}
@@ -219,58 +197,48 @@ std::optional<float> MapChipField::RaycastBlocks(const KamataEngine::Vector3& st
 }
 
 int MapChipField::GetFlowIndex(const KamataEngine::Vector3& position) const {
-	const float x = std::floor(position.x / kBlockWidth + 0.5f) + kFlowPadding;
-	const float z = std::floor(position.z + 0.5f) + kFlowPadding;
-	if (!(x >= 0 && x < kFlowWidth && z >= 0 && z < kFlowDepth)) {
-		return -1;
-	}
-	return static_cast<int>(z) * kFlowWidth + static_cast<int>(x);
+const float x = std::floor(position.x + 0.5f);
+const float z = std::floor(position.z + 0.5f);
+if (!(x >= 0.0f && x < kFlowWidth && z >= 0.0f && z < kFlowDepth)) {
+return -1;
+}
+return static_cast<int>(z) * kFlowWidth + static_cast<int>(x);
 }
 
 int MapChipField::GetFlowCost(int index) const {
-	if (index < 0 || index >= kFlowWidth * kFlowDepth) {
-		return 0;
-	}
-
-	const int x = index % kFlowWidth - kFlowPadding;
-	const int z = index / kFlowWidth - kFlowPadding;
-	if (z != 0 || x < 0 || flowRow_ < 0 || static_cast<std::size_t>(flowRow_) >= mapChipData_.data.size()) {
-		return 1;
-	}
-
-	const auto& row = mapChipData_.data[flowRow_];
-	if (static_cast<std::size_t>(x) >= row.size()) {
-		return 1;
-	}
-	switch (row[x]) {
-	case MapChipType::kBlock:
-		return 0;
-	case MapChipType::kSlow:
-		return 3;
-	default:
-		return 1;
-	}
+if (index < 0 || index >= kFlowWidth * kFlowDepth) {
+return 0;
 }
 
-bool MapChipField::IsFlowWalkable(const KamataEngine::Vector3& position) const { return GetFlowCost(GetFlowIndex(position)) > 0; }
+const int row = index / kFlowWidth;
+const int column = index % kFlowWidth;
+if (static_cast<std::size_t>(row) >= mapChipData_.data.size() ||
+    static_cast<std::size_t>(column) >= mapChipData_.data[row].size()) {
+return 0;
+}
 
-void MapChipField::UpdateFlowField(const KamataEngine::Vector3& target, float height) {
-	// 横スクロール用CSVから、敵の高さと重なる1行をXZ上の障害物にする。
-	const int row = static_cast<int>(kNumBlockVertical) - 1 - static_cast<int>(std::floor(height / kBlockHeight + 0.5f));
-	const bool sameHeight = !flowNext_.empty() && flowHeight_ == height;
-	flowHeight_ = height;
-	flowRow_ = row;
-	int goal = GetFlowIndex(target);
+switch (mapChipData_.data[row][column]) {
+case MapChipType::kBlock:
+return 0;
+case MapChipType::kSlow:
+return 3;
+default:
+return 1;
+}
+}
 
-	// ジャンプなどで壁の真上に来た場合は、隣の通路を目標にする。
-	if (goal >= 0 && GetFlowCost(goal) == 0) {
-		const int adjacent = goal + kFlowWidth;
-		goal = GetFlowCost(adjacent) > 0 ? adjacent : -1;
-	}
-	if (sameHeight && goal == flowGoal_) {
-		return;
-	}
+bool MapChipField::IsFlowWalkable(const KamataEngine::Vector3& position) const {
+return GetFlowCost(GetFlowIndex(position)) > 0;
+}
 
+void MapChipField::UpdateFlowField(const KamataEngine::Vector3& target) {
+int goal = GetFlowIndex(target);
+if (GetFlowCost(goal) == 0) {
+goal = -1;
+}
+if (!flowNext_.empty() && goal == flowGoal_) {
+return;
+}
 	flowGoal_ = goal;
 	flowNext_.assign(kFlowWidth * kFlowDepth, -1);
 	if (goal < 0) {
@@ -346,9 +314,9 @@ std::optional<KamataEngine::Vector3> MapChipField::GetFlowWaypoint(const KamataE
 
 	const auto center = [&](int index) {
 		return KamataEngine::Vector3{
-		    (index % kFlowWidth - kFlowPadding) * kBlockWidth,
+		    (index % kFlowWidth) * kBlockWidth,
 		    position.y,
-		    static_cast<float>(index / kFlowWidth - kFlowPadding),
+		    static_cast<float>(index / kFlowWidth),
 		};
 	};
 	if (cell == flowGoal_) {
