@@ -9,90 +9,119 @@
 
 namespace {
 
-/// <summary>
-/// 線形補間
-/// </summary>
 float Lerp(float start, float end, float t) { return start + (end - start) * t; }
 
 } // namespace
 
 void Enemy::Initialize(KamataEngine::Model* model, KamataEngine::Camera* camera, const KamataEngine::Vector3& position) {
-
-	// NULLポインタチェック
 	assert(model);
 	assert(camera);
 
-	// 引数として受け取ったデータをメンバ変数に記録する
 	model_ = model;
 	camera_ = camera;
 
-	// ワールドトランスフォームの初期化
 	worldTransform_.Initialize();
-
-	// 初期座標を設定
 	worldTransform_.translation_ = position;
+	// モデルの正面は +Z。Y軸を -90° 回転させて -X を向く。
+	worldTransform_.rotation_ = {0.0f, -std::numbers::pi_v<float> / 2.0f, 0.0f};
 
-	// 左方向を向くように初期回転角を設定
-	worldTransform_.rotation_.y = std::numbers::pi_v<float> * 3.0f / 2.0f;
-
-	// 速度を設定する
-	velocity_ = {-kWalkSpeed, 0.0f, 0.0f};
-
-	// 経過時間を初期化
+	target_ = nullptr;
+	detectionMode_ = DetectionMode::kRadius;
+	isChasing_ = false;
 	walkTimer_ = 0.0f;
-}
 
-void Enemy::Update() {
-
-	// 移動
-	worldTransform_.translation_.x += velocity_.x;
-	worldTransform_.translation_.y += velocity_.y;
-	worldTransform_.translation_.z += velocity_.z;
-
-	// タイマーを加算
-	walkTimer_ += 1.0f / 60.0f;
-
-	// サインカーブによる歩行アニメーション
-	float param = std::sin(2.0f * std::numbers::pi_v<float> * walkTimer_ / kWalkMotionTime);
-
-	// -1.0f～1.0fを0.0f～1.0fに変換
-	float t = (param + 1.0f) / 2.0f;
-
-	// 最初の角度と最後の角度を補間
-	float walkMotionAngle = Lerp(kWalkMotionAngleStart, kWalkMotionAngleEnd, t);
-
-	// 度をラジアンに変換してX軸回転を設定
-	worldTransform_.rotation_.x = walkMotionAngle * std::numbers::pi_v<float> / 180.0f;
-
-	// ワールド行列の更新
 	UpdateWorldTransform(worldTransform_);
 }
 
-void Enemy::Draw() {
-
-	// 3Dモデルを描画
-	model_->Draw(worldTransform_, *camera_);
+void Enemy::SetTarget(const Player* target, DetectionMode detectionMode) {
+	target_ = target;
+	detectionMode_ = detectionMode;
+	isChasing_ = false;
 }
 
+bool Enemy::CanDetectPlayer(const KamataEngine::Vector2& difference, float distance) const {
+	if (detectionMode_ == DetectionMode::kAlwaysChase) {
+		return true;
+	}
+
+	if (distance > kDetectRange) {
+		return false;
+	}
+
+	// 円形索敵、または同じ位置にいる場合は角度の判定を省く。
+	if (detectionMode_ == DetectionMode::kRadius || distance <= kMinDirectionDistance) {
+		return true;
+	}
+
+	const float yaw = worldTransform_.rotation_.y;
+	const KamataEngine::Vector2 forward = {std::sin(yaw), std::cos(yaw)};
+	const KamataEngine::Vector2 toPlayer = {
+	    difference.x / distance,
+	    difference.y / distance,
+	};
+
+	// Vector2 の x はワールドの X、y はワールドの Z に対応する。
+	const float dot = forward.x * toPlayer.x + forward.y * toPlayer.y;
+	return dot >= kFieldOfViewThreshold;
+}
+
+void Enemy::Update() {
+	bool isWalking = false;
+
+	if (target_) {
+		const KamataEngine::Vector3& playerPosition = target_->GetWorldTransform().translation_;
+		KamataEngine::Vector3& enemyPosition = worldTransform_.translation_;
+
+		const KamataEngine::Vector2 difference = {
+		    playerPosition.x - enemyPosition.x,
+		    playerPosition.z - enemyPosition.z,
+		};
+		const float distance = std::sqrt(difference.x * difference.x + difference.y * difference.y);
+
+		if (!isChasing_) {
+			isChasing_ = CanDetectPlayer(difference, distance);
+		}
+
+		// 同じ位置では正規化を避け、1フレームで目標を通り越さない。
+		if (isChasing_ && distance > kMinDirectionDistance) {
+			const float moveDistance = distance < kWalkSpeed ? distance : kWalkSpeed;
+
+			enemyPosition.x += (difference.x / distance) * moveDistance;
+			enemyPosition.z += (difference.y / distance) * moveDistance;
+
+			worldTransform_.rotation_.y = std::atan2(difference.x, difference.y);
+			isWalking = true;
+		}
+	}
+
+	if (isWalking) {
+		walkTimer_ += 1.0f / 60.0f;
+		const float phase = 2.0f * std::numbers::pi_v<float> * walkTimer_ / kWalkMotionTime;
+		const float t = (std::sin(phase) + 1.0f) / 2.0f;
+		const float angle = Lerp(kWalkMotionAngleStart, kWalkMotionAngleEnd, t);
+		worldTransform_.rotation_.x = angle * std::numbers::pi_v<float> / 180.0f;
+	} else {
+		walkTimer_ = 0.0f;
+		worldTransform_.rotation_.x = 0.0f;
+	}
+
+	UpdateWorldTransform(worldTransform_);
+}
+
+void Enemy::Draw() { model_->Draw(worldTransform_, *camera_); }
+
 KamataEngine::Vector3 Enemy::GetWorldPosition() {
-
-	// ワールド座標を入れる変数
-	KamataEngine::Vector3 worldPosition;
-
-	// ワールド行列の平行移動成分を取得
-	worldPosition.x = worldTransform_.matWorld_.m[3][0];
-	worldPosition.y = worldTransform_.matWorld_.m[3][1];
-	worldPosition.z = worldTransform_.matWorld_.m[3][2];
-
-	return worldPosition;
+	return {
+	    worldTransform_.matWorld_.m[3][0],
+	    worldTransform_.matWorld_.m[3][1],
+	    worldTransform_.matWorld_.m[3][2],
+	};
 }
 
 AABB Enemy::GetAABB() {
-
-	KamataEngine::Vector3 worldPosition = GetWorldPosition();
+	const KamataEngine::Vector3 worldPosition = GetWorldPosition();
 
 	AABB aabb;
-
 	aabb.min = {
 	    worldPosition.x - kWidth / 2.0f,
 	    worldPosition.y - kHeight / 2.0f,

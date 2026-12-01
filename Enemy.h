@@ -3,74 +3,48 @@
 #include "AABB.h"
 #include "KamataEngine.h"
 
-// 前方宣言
 class Player;
 
-/// <summary>
-/// 敵
-/// </summary>
 class Enemy {
-
 public:
-	/// <summary>
-	/// 初期化
-	/// </summary>
+	enum class DetectionMode {
+		kRadius,
+		kFieldOfView,
+		kAlwaysChase,
+	};
+
 	void Initialize(KamataEngine::Model* model, KamataEngine::Camera* camera, const KamataEngine::Vector3& position);
 
-	/// <summary>
-	/// 更新
-	/// </summary>
-	void Update();
+	void SetTarget(const Player* target, DetectionMode detectionMode);
 
-	/// <summary>
-	/// 描画
-	/// </summary>
+	void Update();
 	void Draw();
 
-	/// <summary>
-	/// ワールド座標を取得
-	/// </summary>
 	KamataEngine::Vector3 GetWorldPosition();
-
-	/// <summary>
-	/// AABBを取得
-	/// </summary>
 	AABB GetAABB();
-
-	/// <summary>
-	/// 衝突応答
-	/// </summary>
 	void OnCollision(const Player* player);
 
 private:
-	// ワールドトランスフォーム
+	bool CanDetectPlayer(const KamataEngine::Vector2& difference, float distance) const;
+
 	KamataEngine::WorldTransform worldTransform_;
-
-	// モデル
 	KamataEngine::Model* model_ = nullptr;
-
-	// カメラ
 	KamataEngine::Camera* camera_ = nullptr;
 
-	// 歩行の速さ
-	static inline const float kWalkSpeed = 0.05f;
+	const Player* target_ = nullptr;
+	DetectionMode detectionMode_ = DetectionMode::kRadius;
+	bool isChasing_ = false;
 
-	// 速度
-	KamataEngine::Vector3 velocity_ = {};
+	static constexpr float kWalkSpeed = 0.05f;
+	static constexpr float kDetectRange = 15.0f;
+	static constexpr float kFieldOfViewThreshold = 0.5f;
+	static constexpr float kMinDirectionDistance = 0.0001f;
 
-	// 最初の角度[度]
-	static inline const float kWalkMotionAngleStart = -10.0f;
-
-	// 最後の角度[度]
-	static inline const float kWalkMotionAngleEnd = 10.0f;
-
-	// アニメーションの周期となる時間[秒]
-	static inline const float kWalkMotionTime = 1.0f;
-
-	// 経過時間
+	static constexpr float kWalkMotionAngleStart = -10.0f;
+	static constexpr float kWalkMotionAngleEnd = 10.0f;
+	static constexpr float kWalkMotionTime = 1.0f;
 	float walkTimer_ = 0.0f;
 
-	// 敵の当たり判定サイズ
-	static inline const float kWidth = 0.8f;
-	static inline const float kHeight = 0.8f;
+	static constexpr float kWidth = 0.8f;
+	static constexpr float kHeight = 0.8f;
 };
