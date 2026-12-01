@@ -1,8 +1,11 @@
 #include "MapChipField.h"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <sstream>
 
@@ -128,4 +131,82 @@ MapChipField::Rect MapChipField::GetRectByIndex(uint32_t xIndex, uint32_t yIndex
 	rect.top = center.y + kBlockHeight / 2.0f;
 
 	return rect;
+}
+
+std::optional<float> MapChipField::RaycastBlocks(const KamataEngine::Vector3& start, const KamataEngine::Vector3& end) const {
+	// ブロック中心を整数座標からセルの中央へ移す。
+	const std::array<double, 3> origin{start.x / kBlockWidth + 0.5, start.y / kBlockHeight + 0.5, start.z + 0.5};
+	const std::array<double, 3> finish{end.x / kBlockWidth + 0.5, end.y / kBlockHeight + 0.5, end.z + 0.5};
+	const std::array<int, 3> size{static_cast<int>(kNumBlockHorizontal), static_cast<int>(kNumBlockVertical), 1};
+	std::array<double, 3> delta{};
+	std::array<double, 3> next{};
+	std::array<int, 3> boundary{};
+	std::array<int, 3> step{};
+	constexpr double infinity = std::numeric_limits<double>::infinity();
+	constexpr double epsilon = 1e-9;
+
+	for (int axis = 0; axis < 3; ++axis) {
+		if (!std::isfinite(origin[axis]) || !std::isfinite(finish[axis])) {
+			return std::nullopt;
+		}
+		delta[axis] = finish[axis] - origin[axis];
+		next[axis] = infinity;
+		if (delta[axis] > 0.0 && origin[axis] < size[axis]) {
+			step[axis] = 1;
+			boundary[axis] = static_cast<int>(std::clamp(std::floor(origin[axis]) + 1.0, 0.0, static_cast<double>(size[axis])));
+		} else if (delta[axis] < 0.0 && origin[axis] > 0.0) {
+			step[axis] = -1;
+			boundary[axis] = static_cast<int>(std::clamp(std::ceil(origin[axis]) - 1.0, 0.0, static_cast<double>(size[axis])));
+		}
+		if (step[axis] != 0) {
+			next[axis] = (boundary[axis] - origin[axis]) / delta[axis];
+		}
+	}
+
+	const auto touchesWall = [&](double t) {
+		std::array<int, 3> low{};
+		std::array<int, 3> high{};
+		for (int axis = 0; axis < 3; ++axis) {
+			const double coord = origin[axis] + delta[axis] * t;
+			if (coord < -epsilon || coord > size[axis] + epsilon) {
+				return false;
+			}
+			// 境界に触れたときは両側のセルを調べる。
+			low[axis] = (std::max)(0, static_cast<int>(std::ceil(coord - epsilon)) - 1);
+			high[axis] = (std::min)(size[axis] - 1, static_cast<int>(std::floor(coord + epsilon)));
+		}
+		for (int y = low[1]; y <= high[1]; ++y) {
+			const auto row = kNumBlockVertical - 1 - static_cast<uint32_t>(y);
+			if (row >= mapChipData_.data.size()) {
+				continue;
+			}
+			for (int x = low[0]; x <= high[0]; ++x) {
+				const auto column = static_cast<uint32_t>(x);
+				if (column < mapChipData_.data[row].size() && mapChipData_.data[row][column] == MapChipType::kBlock) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+
+	if (touchesWall(0.0)) {
+		return 0.0f;
+	}
+
+	for (;;) {
+		const double t = (std::min)({next[0], next[1], next[2]});
+		if (t > 1.0) {
+			return std::nullopt;
+		}
+		if (touchesWall(t)) {
+			return static_cast<float>(t);
+		}
+		for (int axis = 0; axis < 3; ++axis) {
+			if (next[axis] == t) {
+				boundary[axis] += step[axis];
+				next[axis] = boundary[axis] < 0 || boundary[axis] > size[axis] ? infinity : (boundary[axis] - origin[axis]) / delta[axis];
+			}
+		}
+	}
 }

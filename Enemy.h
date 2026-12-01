@@ -4,6 +4,7 @@
 #include "KamataEngine.h"
 
 class Player;
+class MapChipField;
 
 class Enemy {
 public:
@@ -17,6 +18,7 @@ public:
 
 	void SetTarget(const Player* target, DetectionMode detectionMode);
 
+	void SetMapChipField(const MapChipField* field) { mapChipField_ = field; }
 	void Update();
 	void Draw();
 
@@ -31,6 +33,7 @@ private:
 	KamataEngine::Model* model_ = nullptr;
 	KamataEngine::Camera* camera_ = nullptr;
 
+	const MapChipField* mapChipField_ = nullptr;
 	const Player* target_ = nullptr;
 	DetectionMode detectionMode_ = DetectionMode::kRadius;
 	bool isChasing_ = false;

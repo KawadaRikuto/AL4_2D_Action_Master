@@ -1,5 +1,6 @@
 #include "Enemy.h"
 
+#include "MapChipField.h"
 #include "Player.h"
 #include "WorldTransformUpdate.h"
 
@@ -78,9 +79,8 @@ void Enemy::Update() {
 		};
 		const float distance = std::sqrt(difference.x * difference.x + difference.y * difference.y);
 
-		if (!isChasing_) {
-			isChasing_ = CanDetectPlayer(difference, distance);
-		}
+		const bool canTrack = isChasing_ || CanDetectPlayer(difference, distance);
+		isChasing_ = canTrack && (!mapChipField_ || !mapChipField_->RaycastBlocks(enemyPosition, playerPosition));
 
 		// 同じ位置では正規化を避け、1フレームで目標を通り越さない。
 		if (isChasing_ && distance > kMinDirectionDistance) {

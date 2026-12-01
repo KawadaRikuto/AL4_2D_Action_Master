@@ -182,6 +182,10 @@ void GameScene::Initialize() {
 	skydome_->Initialize(modelSkydome_, &camera_);
 
 	GenerateBlocks();
+	laserTransform_.Initialize();
+	shotTransform_.Initialize();
+	attackColor_.Initialize();
+	attackColor_.SetColor({0.25f, 0.9f, 1.0f, 1.0f});
 	InitializeScoreItems(playerPosition);
 }
 
@@ -189,6 +193,7 @@ void GameScene::SpawnEnemy(const KamataEngine::Vector3& position, Enemy::Detecti
 	Enemy* enemy = new Enemy();
 	enemy->Initialize(modelEnemy_, &camera_, position);
 	enemy->SetTarget(player_, detectionMode);
+	enemy->SetMapChipField(mapChipField_);
 	enemies_.push_back(enemy);
 }
 
@@ -355,6 +360,7 @@ void GameScene::Update() {
 	viewProjection_ = Multiply(camera_.matView, camera_.matProjection);
 
 	UpdateEnemySpawning(viewProjection_);
+	UpdateWallAttack();
 	UpdateScoreFlights();
 	UpdateScoreItems();
 	CheckAllCollisions();
@@ -401,6 +407,13 @@ void GameScene::Draw() {
 	// 読み込み済みの敵モデルをアイテムの仮表示に使う。
 	for (ScoreItem& item : scoreItems_) {
 		modelEnemy_->Draw(item.transform, camera_, &scoreItemColor_);
+	}
+
+	if (laserFrames_ > 0) {
+		modelBlock_->Draw(laserTransform_, camera_, &attackColor_);
+	}
+	if (shotFrames_ > 0) {
+		modelBlock_->Draw(shotTransform_, camera_, &attackColor_);
 	}
 
 	if (pendingSpawnPosition_) {
@@ -629,4 +642,53 @@ GameScene::~GameScene() {
 	delete player_;
 	delete model_;
 	delete modelBlock_;
+}
+
+void GameScene::UpdateWallAttack() {
+	using namespace KamataEngine;
+	auto* input = Input::GetInstance();
+	const Vector3 start = player_->GetWorldTransform().translation_;
+
+	if (input->PushKey(DIK_LEFT)) {
+		attackFacingX_ = -1.0f;
+	}
+	if (input->PushKey(DIK_RIGHT)) {
+		attackFacingX_ = 1.0f;
+	}
+
+	if (laserFrames_ > 0) {
+		--laserFrames_;
+	}
+	if (input->TriggerKey(DIK_Z)) {
+		const float reach = attackFacingX_ * 30.0f;
+		const Vector3 end{start.x + reach, start.y, start.z};
+		const float beamLength = 30.0f * mapChipField_->RaycastBlocks(start, end).value_or(1.0f);
+		laserFrames_ = 0;
+		if (beamLength > 0.001f) {
+			laserTransform_.translation_ = {start.x + attackFacingX_ * beamLength * 0.5f, start.y, start.z};
+			laserTransform_.scale_ = {beamLength, 0.06f, 0.06f};
+			UpdateWorldTransform(laserTransform_);
+			laserFrames_ = 8;
+		}
+	}
+
+	if (shotFrames_ > 0) {
+		Vector3& position = shotTransform_.translation_;
+		const Vector3 next{position.x + shotVelocityX_, position.y, position.z};
+		--shotFrames_;
+		if (mapChipField_->RaycastBlocks(position, next)) {
+			shotFrames_ = 0;
+		} else {
+			position = next;
+			UpdateWorldTransform(shotTransform_);
+		}
+	}
+
+	if (input->TriggerKey(DIK_X) && !mapChipField_->RaycastBlocks(start, start)) {
+		shotVelocityX_ = attackFacingX_ * 1.5f;
+		shotTransform_.translation_ = start;
+		shotTransform_.scale_ = {0.15f, 0.15f, 0.15f};
+		UpdateWorldTransform(shotTransform_);
+		shotFrames_ = 25;
+	}
 }

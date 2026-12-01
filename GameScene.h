@@ -44,6 +44,14 @@ private:
 
 	void GenerateBlocks();
 	void CheckAllCollisions();
+	void UpdateWallAttack();
+	KamataEngine::WorldTransform laserTransform_;
+	KamataEngine::WorldTransform shotTransform_;
+	KamataEngine::ObjectColor attackColor_;
+	float attackFacingX_ = 1.0f;
+	float shotVelocityX_ = 0.0f;
+	int laserFrames_ = 0;
+	int shotFrames_ = 0;
 
 	void UpdateEnemySpawning(const KamataEngine::Matrix4x4& viewProjection);
 	std::optional<KamataEngine::Vector3> FindSpawnPosition(const KamataEngine::Vector3& playerPosition, const KamataEngine::Matrix4x4& viewProjection, bool spawnInsideScreen);

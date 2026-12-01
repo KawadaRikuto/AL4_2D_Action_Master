@@ -3,6 +3,7 @@
 #include "KamataEngine.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,7 @@ public:
 	/// マップチップデータをリセットする
 	/// </summary>
 	void ResetMapChipData();
+	std::optional<float> RaycastBlocks(const KamataEngine::Vector3& start, const KamataEngine::Vector3& end) const;
 
 	/// <summary>
 	/// CSVファイルからマップチップデータを読み込む
