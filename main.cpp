@@ -2,6 +2,18 @@
 #include "KamataEngine.h"
 #include <Windows.h>
 
+namespace {
+
+template<class SpriteType, class Graphics> void BeginSpriteDraw(Graphics* graphics) {
+	if constexpr (requires { SpriteType::PreDraw(graphics->GetCommandList()); }) {
+		SpriteType::PreDraw(graphics->GetCommandList());
+	} else {
+		SpriteType::PreDraw();
+	}
+}
+
+} // namespace
+
 // Windowsアプリでのエントリーポイント(main関数)
 int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 
@@ -46,6 +58,10 @@ int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 
 		// 3Dモデル描画後処理
 		Model::PostDraw();
+
+		BeginSpriteDraw<Sprite>(dxCommon);
+		gameScene->DrawScoreUI();
+		Sprite::PostDraw();
 
 		// 描画後処理
 		dxCommon->PostDraw();

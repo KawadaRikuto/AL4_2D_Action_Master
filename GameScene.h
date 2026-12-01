@@ -12,7 +12,9 @@
 #include <3d/DebugCamera.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <list>
+#include <memory>
 #include <optional>
 #include <random>
 #include <vector>
@@ -24,16 +26,33 @@ public:
 	void Initialize();
 	void Update();
 	void Draw();
+	void DrawScoreUI();
 
 private:
+	struct ScoreItem {
+		KamataEngine::WorldTransform transform;
+		float speed = 0.0f;
+		bool attracting = false;
+	};
+
+	struct ScoreFlight {
+		std::unique_ptr<KamataEngine::Sprite> sprite;
+		KamataEngine::Vector2 position{};
+		float angle = 0.0f;
+		float age = 0.0f;
+	};
+
 	void GenerateBlocks();
 	void CheckAllCollisions();
 
 	void UpdateEnemySpawning(const KamataEngine::Matrix4x4& viewProjection);
-
 	std::optional<KamataEngine::Vector3> FindSpawnPosition(const KamataEngine::Vector3& playerPosition, const KamataEngine::Matrix4x4& viewProjection, bool spawnInsideScreen);
-
 	void SpawnEnemy(const KamataEngine::Vector3& position, Enemy::DetectionMode detectionMode);
+
+	void InitializeScoreItems(const KamataEngine::Vector3& playerStart);
+	void UpdateScoreItems();
+	void UpdateScoreFlights();
+	void RefreshScoreDigits();
 
 	KamataEngine::Model* model_ = nullptr;
 	KamataEngine::Model* modelBlock_ = nullptr;
@@ -43,13 +62,11 @@ private:
 
 	KamataEngine::Camera camera_;
 	CameraController* cameraController_ = nullptr;
-
 	bool isDebugCameraActive_ = false;
 	KamataEngine::DebugCamera* debugCamera_ = nullptr;
 
 	Player* player_ = nullptr;
 	std::list<Enemy*> enemies_;
-
 	DeathParticles* deathParticles_ = nullptr;
 	Skydome* skydome_ = nullptr;
 	MapChipField* mapChipField_ = nullptr;
@@ -69,4 +86,13 @@ private:
 	KamataEngine::WorldTransform spawnWarningTransform_;
 	KamataEngine::ObjectColor spawnWarningColor_;
 	KamataEngine::Matrix4x4 viewProjection_{};
+
+	std::list<ScoreItem> scoreItems_;
+	std::list<ScoreFlight> scoreFlights_;
+	KamataEngine::ObjectColor scoreItemColor_;
+	std::vector<std::unique_ptr<KamataEngine::Sprite>> scoreDigits_;
+	KamataEngine::Vector2 scoreUiPosition_{};
+	uint32_t scoreIconTexture_ = 0;
+	uint32_t scoreDigitTexture_ = 0;
+	int score_ = 0;
 };

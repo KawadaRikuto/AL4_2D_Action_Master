@@ -1,12 +1,17 @@
 #include "GameScene.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <string>
+#include <utility>
 
 namespace {
 
 constexpr float kMinSpawnDistance = 4.0f;
 constexpr float kMinEnemySpacing = 1.2f;
+constexpr float kScoreIconSize = 24.0f;
+constexpr float kScoreIconHalfSize = kScoreIconSize / 2.0f;
 
 bool IsCollision(const AABB& a, const AABB& b) { return a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y && a.min.z <= b.max.z && a.max.z >= b.min.z; }
 
@@ -14,6 +19,11 @@ float DistanceSquaredXZ(const KamataEngine::Vector3& a, const KamataEngine::Vect
 	const float dx = a.x - b.x;
 	const float dz = a.z - b.z;
 	return dx * dx + dz * dz;
+}
+
+float CalculateClipW(const KamataEngine::Vector3& position, const KamataEngine::Matrix4x4& viewProjection) {
+	const auto& m = viewProjection.m;
+	return position.x * m[0][3] + position.y * m[1][3] + position.z * m[2][3] + m[3][3];
 }
 
 KamataEngine::Vector3 TransformToNdc(const KamataEngine::Vector3& position, const KamataEngine::Matrix4x4& viewProjection, float w) {
@@ -27,8 +37,7 @@ KamataEngine::Vector3 TransformToNdc(const KamataEngine::Vector3& position, cons
 }
 
 bool IsInsideScreen(const KamataEngine::Vector3& position, const KamataEngine::Matrix4x4& viewProjection, float screenLimit = 1.0f) {
-	const auto& m = viewProjection.m;
-	const float w = position.x * m[0][3] + position.y * m[1][3] + position.z * m[2][3] + m[3][3];
+	const float w = CalculateClipW(position, viewProjection);
 
 	if (w <= 0.000001f) {
 		return false;
@@ -146,7 +155,6 @@ void GameScene::Initialize() {
 	player_->Initialize(model_, &camera_, playerPosition);
 	player_->SetMapChipField(mapChipField_);
 
-	// プレイヤーがジャンプしても、敵は既存の出現高さに配置する。
 	enemySpawnY_ = mapChipField_->GetMapChipPositionByIndex(10, 18).y;
 
 	SpawnEnemy({playerPosition.x + 13.0f, enemySpawnY_, playerPosition.z + 8.0f}, Enemy::DetectionMode::kRadius);
@@ -174,6 +182,7 @@ void GameScene::Initialize() {
 	skydome_->Initialize(modelSkydome_, &camera_);
 
 	GenerateBlocks();
+	InitializeScoreItems(playerPosition);
 }
 
 void GameScene::SpawnEnemy(const KamataEngine::Vector3& position, Enemy::DetectionMode detectionMode) {
@@ -193,13 +202,12 @@ std::optional<KamataEngine::Vector3> GameScene::FindSpawnPosition(const KamataEn
 	    spawnInsideScreen ? 9.0f : 40.0f,
 	};
 
-	// 画面内は端から少し離し、画面外は端を少し越えた候補を使う。
 	const float screenLimit = spawnInsideScreen ? 0.9f : 1.1f;
 
 	for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
 		const float angle = angleDistribution(randomEngine_);
 		const float radius = radiusDistribution(randomEngine_);
-		const KamataEngine::Vector3 candidate = {
+		const KamataEngine::Vector3 candidate{
 		    playerPosition.x + std::cos(angle) * radius,
 		    enemySpawnY_,
 		    playerPosition.z + std::sin(angle) * radius,
@@ -210,6 +218,7 @@ std::optional<KamataEngine::Vector3> GameScene::FindSpawnPosition(const KamataEn
 		}
 
 		bool tooCloseToEnemy = false;
+
 		for (Enemy* enemy : enemies_) {
 			if (enemy && DistanceSquaredXZ(candidate, enemy->GetWorldPosition()) < kMinEnemySpacing * kMinEnemySpacing) {
 				tooCloseToEnemy = true;
@@ -235,7 +244,6 @@ void GameScene::UpdateEnemySpawning(const KamataEngine::Matrix4x4& viewProjectio
 			const KamataEngine::Vector3 position = *pendingSpawnPosition_;
 			pendingSpawnPosition_.reset();
 
-			// 予兆中にプレイヤーが近づいたときは今回の出現を見送る。
 			if (enemies_.size() < kMaxEnemies && DistanceSquaredXZ(position, playerPosition) >= kMinSpawnDistance * kMinSpawnDistance) {
 				SpawnEnemy(position, Enemy::DetectionMode::kAlwaysChase);
 			}
@@ -285,16 +293,16 @@ void GameScene::GenerateBlocks() {
 		blockLine.resize(MapChipField::kNumBlockHorizontal);
 	}
 
-	for (uint32_t i = 0; i < MapChipField::kNumBlockVertical; ++i) {
-		for (uint32_t j = 0; j < MapChipField::kNumBlockHorizontal; ++j) {
-			if (mapChipField_->GetMapChipTypeByIndex(j, i) == MapChipType::kBlank) {
+	for (uint32_t y = 0; y < MapChipField::kNumBlockVertical; ++y) {
+		for (uint32_t x = 0; x < MapChipField::kNumBlockHorizontal; ++x) {
+			if (mapChipField_->GetMapChipTypeByIndex(x, y) == MapChipType::kBlank) {
 				continue;
 			}
 
-			auto*& block = worldTransformBlocks_[i][j];
+			auto*& block = worldTransformBlocks_[y][x];
 			block = new KamataEngine::WorldTransform();
 			block->Initialize();
-			block->translation_ = mapChipField_->GetMapChipPositionByIndex(j, i);
+			block->translation_ = mapChipField_->GetMapChipPositionByIndex(x, y);
 		}
 	}
 }
@@ -344,11 +352,11 @@ void GameScene::Update() {
 	}
 
 	camera_.TransferMatrix();
-
-	// 出現候補と敵描画の両方に、今フレームのカメラ行列を使う。
 	viewProjection_ = Multiply(camera_.matView, camera_.matProjection);
-	UpdateEnemySpawning(viewProjection_);
 
+	UpdateEnemySpawning(viewProjection_);
+	UpdateScoreFlights();
+	UpdateScoreItems();
 	CheckAllCollisions();
 }
 
@@ -390,8 +398,212 @@ void GameScene::Draw() {
 		}
 	}
 
+	// 読み込み済みの敵モデルをアイテムの仮表示に使う。
+	for (ScoreItem& item : scoreItems_) {
+		modelEnemy_->Draw(item.transform, camera_, &scoreItemColor_);
+	}
+
 	if (pendingSpawnPosition_) {
 		modelDeathParticle_->Draw(spawnWarningTransform_, camera_, &spawnWarningColor_);
+	}
+}
+
+void GameScene::InitializeScoreItems(const KamataEngine::Vector3& playerStart) {
+	using namespace KamataEngine;
+
+	scoreItemColor_.Initialize();
+	scoreItemColor_.SetColor({1.0f, 0.72f, 0.14f, 1.0f});
+
+	// 現在の左右移動で全て回収できるように配置する。
+	for (float offsetX : {4.0f, 6.5f, 12.0f, 17.0f, 22.0f}) {
+		ScoreItem& item = scoreItems_.emplace_back();
+		item.transform.Initialize();
+		item.transform.translation_ = {
+		    playerStart.x + offsetX,
+		    enemySpawnY_,
+		    playerStart.z,
+		};
+		item.transform.scale_ = {0.45f, 0.45f, 0.45f};
+		item.transform.rotation_.z = std::numbers::pi_v<float> / 4.0f;
+		UpdateWorldTransform(item.transform);
+	}
+
+	scoreUiPosition_ = {
+	    static_cast<float>(WinApp::kWindowWidth) - 100.0f,
+	    36.0f,
+	};
+
+	// どちらもプロジェクトにある画像を使用する。
+	scoreIconTexture_ = TextureManager::Load("enemy/enemy.png");
+	scoreDigitTexture_ = TextureManager::Load("white1x1.png");
+
+	RefreshScoreDigits();
+}
+
+void GameScene::UpdateScoreItems() {
+	using namespace KamataEngine;
+
+	constexpr float kDeltaTime = 1.0f / 60.0f;
+	constexpr float kAttractRange = 8.0f;
+	constexpr float kPickupRange = 1.0f;
+	constexpr float kAcceleration = 30.0f;
+
+	const Vector3& playerPosition = player_->GetWorldTransform().translation_;
+	std::uniform_real_distribution<float> launchAngle{0.6f, 1.45f};
+
+	for (auto item = scoreItems_.begin(); item != scoreItems_.end();) {
+		Vector3& position = item->transform.translation_;
+		const float dx = playerPosition.x - position.x;
+		const float dz = playerPosition.z - position.z;
+		float distance = std::hypot(dx, dz);
+
+		item->attracting = item->attracting || distance <= kAttractRange;
+
+		if (item->attracting && distance > kPickupRange) {
+			item->speed += kAcceleration * kDeltaTime;
+			const float step = (std::min)(distance, item->speed * kDeltaTime);
+			position.x += dx * (step / distance);
+			position.z += dz * (step / distance);
+			distance -= step;
+		}
+
+		if (distance > kPickupRange) {
+			item->transform.rotation_.y += 1.8f * kDeltaTime;
+			UpdateWorldTransform(item->transform);
+			++item;
+			continue;
+		}
+
+		const float w = CalculateClipW(position, viewProjection_);
+		const float width = static_cast<float>(WinApp::kWindowWidth);
+		const float height = static_cast<float>(WinApp::kWindowHeight);
+
+		// カメラ後方で取得した場合は画面中央から演出を始める。
+		Vector2 screenPosition{width * 0.5f, height * 0.5f};
+
+		if (w > 0.000001f) {
+			const Vector3 ndc = TransformToNdc(position, viewProjection_, w);
+			screenPosition.x = std::clamp((ndc.x + 1.0f) * 0.5f * width, 0.0f, width);
+			screenPosition.y = std::clamp((1.0f - ndc.y) * 0.5f * height, 0.0f, height);
+		}
+
+		ScoreFlight& flight = scoreFlights_.emplace_back();
+		flight.position = screenPosition;
+		flight.angle = launchAngle(randomEngine_);
+		flight.sprite.reset(Sprite::Create(scoreIconTexture_, {screenPosition.x - kScoreIconHalfSize, screenPosition.y - kScoreIconHalfSize}));
+		flight.sprite->SetSize({kScoreIconSize, kScoreIconSize});
+
+		item = scoreItems_.erase(item);
+	}
+}
+
+void GameScene::UpdateScoreFlights() {
+	constexpr float kDeltaTime = 1.0f / 60.0f;
+	constexpr float kTurnSpeed = 6.0f;
+	constexpr float kArriveRange = 12.0f;
+	constexpr int kItemScore = 100;
+
+	bool scoreChanged = false;
+
+	for (auto flight = scoreFlights_.begin(); flight != scoreFlights_.end();) {
+		const float dx = scoreUiPosition_.x - flight->position.x;
+		const float dy = scoreUiPosition_.y - flight->position.y;
+		const float distance = std::hypot(dx, dy);
+
+		if (distance <= kArriveRange) {
+			score_ += kItemScore;
+			scoreChanged = true;
+			flight = scoreFlights_.erase(flight);
+			continue;
+		}
+
+		const float targetAngle = std::atan2(dy, dx);
+		const float angleDifference = std::remainder(targetAngle - flight->angle, 2.0f * std::numbers::pi_v<float>);
+		const float maxTurn = kTurnSpeed * kDeltaTime;
+		flight->angle += std::clamp(angleDifference, -maxTurn, maxTurn);
+
+		flight->age += kDeltaTime;
+		const float speed = (std::min)(1100.0f, 220.0f + flight->age * 1000.0f);
+
+		// スコア表示の近くでは移動量を抑える。
+		const float step = (std::min)(speed * kDeltaTime, distance * 0.08f);
+		flight->position.x += std::cos(flight->angle) * step;
+		flight->position.y += std::sin(flight->angle) * step;
+		flight->sprite->SetPosition({
+		    flight->position.x - kScoreIconHalfSize,
+		    flight->position.y - kScoreIconHalfSize,
+		});
+
+		++flight;
+	}
+
+	if (scoreChanged) {
+		RefreshScoreDigits();
+	}
+}
+
+void GameScene::RefreshScoreDigits() {
+	using namespace KamataEngine;
+
+	struct Segment {
+		Vector2 offset;
+		Vector2 size;
+	};
+
+	// 上、右上、右下、下、左下、左上、中央の順。
+	constexpr Segment kSegments[] = {
+	    {{2.0f, 0.0f},   {12.0f, 2.0f}},
+        {{14.0f, 2.0f},  {2.0f, 9.0f} },
+        {{14.0f, 13.0f}, {2.0f, 9.0f} },
+        {{2.0f, 22.0f},  {12.0f, 2.0f}},
+	    {{0.0f, 13.0f},  {2.0f, 9.0f} },
+        {{0.0f, 2.0f},   {2.0f, 9.0f} },
+        {{2.0f, 11.0f},  {12.0f, 2.0f}},
+	};
+
+	constexpr unsigned int kDigitMasks[] = {
+	    0b0111111, // 0
+	    0b0000110, // 1
+	    0b1011011, // 2
+	    0b1001111, // 3
+	    0b1100110, // 4
+	    0b1101101, // 5
+	    0b1111101, // 6
+	    0b0000111, // 7
+	    0b1111111, // 8
+	    0b1101111, // 9
+	};
+
+	scoreDigits_.clear();
+
+	float x = scoreUiPosition_.x + 12.0f;
+	const float y = scoreUiPosition_.y - 12.0f;
+
+	for (char digit : std::to_string(score_)) {
+		const unsigned int mask = kDigitMasks[digit - '0'];
+
+		for (unsigned int index = 0; index < 7; ++index) {
+			if ((mask & (1u << index)) == 0) {
+				continue;
+			}
+
+			const Segment& segment = kSegments[index];
+			std::unique_ptr<Sprite> sprite{Sprite::Create(scoreDigitTexture_, {x + segment.offset.x, y + segment.offset.y})};
+			sprite->SetSize(segment.size);
+			scoreDigits_.push_back(std::move(sprite));
+		}
+
+		x += 20.0f;
+	}
+}
+
+void GameScene::DrawScoreUI() {
+	for (const auto& digitSegment : scoreDigits_) {
+		digitSegment->Draw();
+	}
+
+	for (const ScoreFlight& flight : scoreFlights_) {
+		flight.sprite->Draw();
 	}
 }
 
