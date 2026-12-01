@@ -1,108 +1,129 @@
 #pragma once
 
-#include "CameraController.h"
-#include "DeathParticles.h"
-#include "Enemy.h"
 #include "KamataEngine.h"
-#include "MapChipField.h"
-#include "Player.h"
-#include "Skydome.h"
-#include "WorldTransformUpdate.h"
 
-#include <3d/DebugCamera.h>
-
-#include <cstddef>
-#include <cstdint>
+#include <array>
+#include <chrono>
 #include <list>
 #include <memory>
 #include <optional>
-#include <random>
 #include <vector>
 
 class GameScene {
 public:
-	~GameScene();
-
 	void Initialize();
 	void Update();
 	void Draw();
 	void DrawScoreUI();
 
 private:
-	struct ScoreItem {
-		KamataEngine::WorldTransform transform;
+	using Vec2 = KamataEngine::Vector2;
+	using Vec3 = KamataEngine::Vector3;
+	using Transform = KamataEngine::WorldTransform;
+	using Tint = KamataEngine::ObjectColor;
+	using Sprite = KamataEngine::Sprite;
+
+	struct Box {
+		Vec2 center;
+		Vec2 half;
+	};
+	struct Enemy {
+		Vec2 position;
+		bool shooter;
+		int hp;
+		int timer;
+		int waypoint = -1;
+		float yaw = 0.0f;
+	};
+	enum class ShotKind { Normal, Ring, Fan, Spiral, Burst };
+	struct Shot {
+		Vec2 position;
+		Vec2 velocity;
+		int life = 120;
+		ShotKind kind = ShotKind::Normal;
+	};
+	struct Sample {
+		Vec2 position;
 		float speed = 0.0f;
 		bool attracting = false;
 	};
-
-	struct ScoreFlight {
-		std::unique_ptr<KamataEngine::Sprite> sprite;
-		KamataEngine::Vector2 position{};
-		float angle = 0.0f;
-		float age = 0.0f;
+	struct Flight {
+		Vec2 start;
+		int age = 0;
 	};
+	static constexpr int kHalfX = 20;
+	static constexpr int kHalfZ = 12;
+	static constexpr int kColumns = 2 * kHalfX + 1;
+	static constexpr int kRows = 2 * kHalfZ + 1;
+	static constexpr int kUnreachable = kColumns * kRows + 1;
+	static constexpr int kBossHp = 56;
+	static constexpr int kStartHp = 7;
+	static constexpr int kEnemyLimit = 14;
+	using Clock = std::chrono::steady_clock;
+	static constexpr int kShotLimit = 144;
+	enum class Paint { Floor, Rock, Player, Hurt, Enemy, Shooter, Warning, Friendly, Hostile, Sample, Lamp, Closed, Open, Count };
 
-	void GenerateBlocks();
-	void CheckAllCollisions();
-	void UpdateWallAttack();
-	KamataEngine::WorldTransform laserTransform_;
-	KamataEngine::WorldTransform shotTransform_;
-	KamataEngine::ObjectColor attackColor_;
-KamataEngine::Vector3 shotVelocity_{};
-KamataEngine::WorldTransform floorTransform_;
-KamataEngine::ObjectColor floorColor_;
-KamataEngine::ObjectColor slowColor_;
-	int laserFrames_ = 0;
-	int shotFrames_ = 0;
+	void LoadRoom(int number);
+	void UpdatePlayer();
+	bool UpdateAim();
+	void UpdateEnemies();
+	void UpdateSurvival(Clock::time_point now);
+	void UpdateBoss(Enemy& boss);
+	float EnemyRadius() const;
+	void UpdateCombat(bool mouseAimValid);
+	void UpdateShots();
+	void UpdateSamples();
+	void UpdateGeometry();
+	void BuildWallTiles();
+	void RebuildPaths();
+	void MoveEnemy(Enemy& enemy);
+	void HitPlayer();
+	void UpdateCaption();
 
-	void UpdateEnemySpawning(const KamataEngine::Matrix4x4& viewProjection);
-	std::optional<KamataEngine::Vector3> FindSpawnPosition(const KamataEngine::Vector3& playerPosition, const KamataEngine::Matrix4x4& viewProjection, bool spawnInsideScreen);
-	void SpawnEnemy(const KamataEngine::Vector3& position, Enemy::DetectionMode detectionMode);
-
-	void InitializeScoreItems(const KamataEngine::Vector3& playerStart);
-	void UpdateScoreItems();
-	void UpdateScoreFlights();
-	void RefreshScoreDigits();
-
-	KamataEngine::Model* model_ = nullptr;
-	KamataEngine::Model* modelBlock_ = nullptr;
-	KamataEngine::Model* modelSkydome_ = nullptr;
-	KamataEngine::Model* modelEnemy_ = nullptr;
-	KamataEngine::Model* modelDeathParticle_ = nullptr;
+	bool CanMove(Vec2 from, Vec2 to, float radius) const;
+	Vec2 Slide(Vec2 position, Vec2 delta, float radius) const;
+	std::optional<float> WallHit(Vec2 from, Vec2 to, float padding) const;
+	static std::optional<float> HitBox(Vec2 from, Vec2 to, Box box);
+	static int Cell(Vec2 position);
+	static Vec2 Center(int cell);
+	static void Pose(Transform& transform, Vec2 position, float height, Vec3 scale, float yaw = 0.0f);
+	std::optional<Vec2> Project(Vec2 position) const;
+	Tint* Color(Paint paint);
+	void DrawDigit(int slot, int value, float x, float y);
 
 	KamataEngine::Camera camera_;
-	CameraController* cameraController_ = nullptr;
-	bool isDebugCameraActive_ = false;
-	KamataEngine::DebugCamera* debugCamera_ = nullptr;
+	std::unique_ptr<KamataEngine::Model> playerModel_;
+	std::unique_ptr<KamataEngine::Model> enemyModel_;
+	std::unique_ptr<KamataEngine::Model> blockModel_;
+	std::array<Tint, static_cast<int>(Paint::Count)> colors_;
+	Transform playerTransform_, lampTransform_, beamTransform_;
+	std::list<Transform> floorTiles_;
+	std::list<Transform> wallTiles_;
+	std::array<Transform, 4> doorTiles_;
+	std::array<Transform, kEnemyLimit> enemyTransforms_;
+	std::array<Transform, kShotLimit> friendlyTransforms_, hostileTransforms_;
+	std::array<Transform, 24> sampleTransforms_;
+	std::array<std::array<std::unique_ptr<Sprite>, 7>, 11> digits_;
+	std::array<std::unique_ptr<Sprite>, 24> flightSprites_;
 
-	Player* player_ = nullptr;
-	std::list<Enemy*> enemies_;
-	DeathParticles* deathParticles_ = nullptr;
-	Skydome* skydome_ = nullptr;
-	MapChipField* mapChipField_ = nullptr;
-	std::vector<std::vector<KamataEngine::WorldTransform*>> worldTransformBlocks_;
+	std::vector<Box> walls_;
+	std::list<Enemy> enemies_;
+	std::list<Shot> friendly_, hostile_;
+	std::list<Sample> samples_;
+	std::list<Flight> flights_;
+	std::array<int, kColumns * kRows> paths_{};
+	int goal_ = -1;
 
-	static constexpr int kSpawnIntervalFrames = 120;
-	static constexpr int kSpawnWarningFrames = 45;
-	static constexpr std::size_t kMaxEnemies = 24;
+	Vec2 player_{0, -9}, aim_{0, 1}, dashDirection_{0, 1};
+	Vec2 beamStart_{}, beamEnd_{};
+	Clock::time_point survivalDeadline_{};
+	Clock::time_point nextSpawn_{};
+	float bossMovePhase_ = 0.0f;
+	int secondsLeft_ = 60, spawnIndex_ = 0, bossPattern_ = 0;
 
-	std::mt19937 randomEngine_{std::random_device{}()};
-	int spawnIntervalFrames_ = kSpawnIntervalFrames;
-	int spawnWarningFrames_ = 0;
-	bool spawnInsideNext_ = true;
-	float enemySpawnY_ = 0.0f;
-
-	std::optional<KamataEngine::Vector3> pendingSpawnPosition_;
-	KamataEngine::WorldTransform spawnWarningTransform_;
-	KamataEngine::ObjectColor spawnWarningColor_;
-	KamataEngine::Matrix4x4 viewProjection_{};
-
-	std::list<ScoreItem> scoreItems_;
-	std::list<ScoreFlight> scoreFlights_;
-	KamataEngine::ObjectColor scoreItemColor_;
-	std::vector<std::unique_ptr<KamataEngine::Sprite>> scoreDigits_;
-	KamataEngine::Vector2 scoreUiPosition_{};
-	uint32_t scoreIconTexture_ = 0;
-	uint32_t scoreDigitTexture_ = 0;
-	int score_ = 0;
+	int room_ = 1, hp_ = kStartHp, maxHp_ = kStartHp, score_ = 0;
+	int shotInterval_ = 11, cooldown_ = 0, beamCooldown_ = 0, beamFrames_ = 0;
+	bool wasRightMouseDown_ = false;
+	int dashFrames_ = 0, dashCooldown_ = 0, invulnerable_ = 0;
+	bool doorsOpen_ = false, rewardPending_ = false, won_ = false;
 };

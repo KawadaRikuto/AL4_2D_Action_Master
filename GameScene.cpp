@@ -1,738 +1,945 @@
 #include "GameScene.h"
+#include "WorldTransformUpdate.h"
 
+#include <Windows.h>
 #include <algorithm>
 #include <cmath>
-#include <numbers>
+#include <iterator>
+#include <queue>
 #include <string>
-#include <utility>
 
 namespace {
-
-constexpr float kMinSpawnDistance = 4.0f;
-constexpr float kMinEnemySpacing = 1.2f;
-constexpr float kScoreIconSize = 24.0f;
-constexpr float kScoreIconHalfSize = kScoreIconSize / 2.0f;
-
-bool IsCollision(const AABB& a, const AABB& b) { return a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y && a.min.z <= b.max.z && a.max.z >= b.min.z; }
-
-float DistanceSquaredXZ(const KamataEngine::Vector3& a, const KamataEngine::Vector3& b) {
-	const float dx = a.x - b.x;
-	const float dz = a.z - b.z;
-	return dx * dx + dz * dz;
+using V2 = KamataEngine::Vector2;
+V2 Add(V2 a, V2 b) { return {a.x + b.x, a.y + b.y}; }
+V2 Sub(V2 a, V2 b) { return {a.x - b.x, a.y - b.y}; }
+V2 Scale(V2 v, float n) { return {v.x * n, v.y * n}; }
+float Length(V2 v) { return std::hypot(v.x, v.y); }
+V2 Unit(V2 v) {
+	const float length = Length(v);
+	return length > 0.00001f ? Scale(v, 1.0f / length) : V2{};
 }
-
-float CalculateClipW(const KamataEngine::Vector3& position, const KamataEngine::Matrix4x4& viewProjection) {
-	const auto& m = viewProjection.m;
-	return position.x * m[0][3] + position.y * m[1][3] + position.z * m[2][3] + m[3][3];
-}
-
-KamataEngine::Vector3 TransformToNdc(const KamataEngine::Vector3& position, const KamataEngine::Matrix4x4& viewProjection, float w) {
-	const auto& m = viewProjection.m;
-
-	return {
-	    (position.x * m[0][0] + position.y * m[1][0] + position.z * m[2][0] + m[3][0]) / w,
-	    (position.x * m[0][1] + position.y * m[1][1] + position.z * m[2][1] + m[3][1]) / w,
-	    (position.x * m[0][2] + position.y * m[1][2] + position.z * m[2][2] + m[3][2]) / w,
-	};
-}
-
-bool IsInsideScreen(const KamataEngine::Vector3& position, const KamataEngine::Matrix4x4& viewProjection, float screenLimit = 1.0f) {
-	const float w = CalculateClipW(position, viewProjection);
-
-	if (w <= 0.000001f) {
-		return false;
-	}
-
-	const KamataEngine::Vector3 ndc = TransformToNdc(position, viewProjection, w);
-
-	return ndc.x >= -screenLimit && ndc.x <= screenLimit && ndc.y >= -screenLimit && ndc.y <= screenLimit && ndc.z >= 0.0f && ndc.z <= 1.0f;
-}
-
+float Width() { return static_cast<float>(KamataEngine::WinApp::kWindowWidth); }
+float Height() { return static_cast<float>(KamataEngine::WinApp::kWindowHeight); }
+constexpr float kShotY = 0.1f;
+constexpr float kPlayerScale = 1.20f;
+constexpr float kPlayerRadius = 0.54f;
+constexpr float kEnemyMoveRadius = 0.52f;
+constexpr float kSmallEnemyScale = 1.05f;
+constexpr float kShooterScale = 1.18f;
+constexpr float kBossScale = 3.45f;
+constexpr float kBossRadius = 1.75f;
+constexpr int kFlightFrames = 36;
+constexpr int kNeighbors[][2] = {
+    {1,  0 },
+    {-1, 0 },
+    {0,  1 },
+    {0,  -1}
+};
 } // namespace
 
-KamataEngine::Matrix4x4 Multiply(const KamataEngine::Matrix4x4& m1, const KamataEngine::Matrix4x4& m2) {
-	KamataEngine::Matrix4x4 result{};
-
-	for (int row = 0; row < 4; ++row) {
-		for (int column = 0; column < 4; ++column) {
-			for (int i = 0; i < 4; ++i) {
-				result.m[row][column] += m1.m[row][i] * m2.m[i][column];
-			}
-		}
-	}
-
-	return result;
+void UpdateWorldTransform(KamataEngine::WorldTransform& t) {
+	const auto s = t.scale_;
+	const auto r = t.rotation_;
+	const auto p = t.translation_;
+	const float cx = std::cos(r.x), sx = std::sin(r.x);
+	const float cy = std::cos(r.y), sy = std::sin(r.y);
+	const float cz = std::cos(r.z), sz = std::sin(r.z);
+	t.matWorld_ = {};
+	auto& m = t.matWorld_.m;
+	m[0][0] = s.x * cy * cz;
+	m[0][1] = s.x * cy * sz;
+	m[0][2] = -s.x * sy;
+	m[1][0] = s.y * (sx * sy * cz - cx * sz);
+	m[1][1] = s.y * (sx * sy * sz + cx * cz);
+	m[1][2] = s.y * sx * cy;
+	m[2][0] = s.z * (cx * sy * cz + sx * sz);
+	m[2][1] = s.z * (cx * sy * sz - sx * cz);
+	m[2][2] = s.z * cx * cy;
+	m[3][0] = p.x;
+	m[3][1] = p.y;
+	m[3][2] = p.z;
+	m[3][3] = 1;
+	t.TransferMatrix();
 }
 
-KamataEngine::Matrix4x4 MakeScaleMatrix(const KamataEngine::Vector3& scale) {
-	KamataEngine::Matrix4x4 result{};
-	result.m[0][0] = scale.x;
-	result.m[1][1] = scale.y;
-	result.m[2][2] = scale.z;
-	result.m[3][3] = 1.0f;
-	return result;
+void GameScene::Pose(Transform& t, Vec2 p, float y, Vec3 scale, float yaw) {
+	t.translation_ = {p.x, y, p.y};
+	t.scale_ = scale;
+	t.rotation_ = {0, yaw, 0};
+	UpdateWorldTransform(t);
 }
 
-KamataEngine::Matrix4x4 MakeRotateXMatrix(float radian) {
-	KamataEngine::Matrix4x4 result{};
-	result.m[0][0] = 1.0f;
-	result.m[1][1] = std::cos(radian);
-	result.m[1][2] = std::sin(radian);
-	result.m[2][1] = -std::sin(radian);
-	result.m[2][2] = std::cos(radian);
-	result.m[3][3] = 1.0f;
-	return result;
-}
-
-KamataEngine::Matrix4x4 MakeRotateYMatrix(float radian) {
-	KamataEngine::Matrix4x4 result{};
-	result.m[0][0] = std::cos(radian);
-	result.m[0][2] = -std::sin(radian);
-	result.m[1][1] = 1.0f;
-	result.m[2][0] = std::sin(radian);
-	result.m[2][2] = std::cos(radian);
-	result.m[3][3] = 1.0f;
-	return result;
-}
-
-KamataEngine::Matrix4x4 MakeRotateZMatrix(float radian) {
-	KamataEngine::Matrix4x4 result{};
-	result.m[0][0] = std::cos(radian);
-	result.m[0][1] = std::sin(radian);
-	result.m[1][0] = -std::sin(radian);
-	result.m[1][1] = std::cos(radian);
-	result.m[2][2] = 1.0f;
-	result.m[3][3] = 1.0f;
-	return result;
-}
-
-KamataEngine::Matrix4x4 MakeTranslateMatrix(const KamataEngine::Vector3& translation) {
-	KamataEngine::Matrix4x4 result{};
-	result.m[0][0] = 1.0f;
-	result.m[1][1] = 1.0f;
-	result.m[2][2] = 1.0f;
-	result.m[3][0] = translation.x;
-	result.m[3][1] = translation.y;
-	result.m[3][2] = translation.z;
-	result.m[3][3] = 1.0f;
-	return result;
-}
-
-KamataEngine::Matrix4x4 MakeAffineMatrix(const KamataEngine::Vector3& scale, const KamataEngine::Vector3& rotation, const KamataEngine::Vector3& translation) {
-	const KamataEngine::Matrix4x4 scaleMatrix = MakeScaleMatrix(scale);
-	const KamataEngine::Matrix4x4 rotateX = MakeRotateXMatrix(rotation.x);
-	const KamataEngine::Matrix4x4 rotateY = MakeRotateYMatrix(rotation.y);
-	const KamataEngine::Matrix4x4 rotateZ = MakeRotateZMatrix(rotation.z);
-	const KamataEngine::Matrix4x4 rotate = Multiply(rotateX, Multiply(rotateY, rotateZ));
-
-	return Multiply(Multiply(scaleMatrix, rotate), MakeTranslateMatrix(translation));
-}
-
-void UpdateWorldTransform(KamataEngine::WorldTransform& worldTransform) {
-	worldTransform.matWorld_ = MakeAffineMatrix(worldTransform.scale_, worldTransform.rotation_, worldTransform.translation_);
-	worldTransform.TransferMatrix();
-}
+GameScene::Tint* GameScene::Color(Paint paint) { return &colors_[static_cast<int>(paint)]; }
 
 void GameScene::Initialize() {
-	mapChipField_ = new MapChipField();
-	mapChipField_->LoadMapChipCsv("Resources/blocks.csv");
-
-	model_ = KamataEngine::Model::CreateFromOBJ("player", true);
-	modelBlock_ = KamataEngine::Model::CreateFromOBJ("block", true);
-	modelSkydome_ = KamataEngine::Model::CreateFromOBJ("skydome", true);
-	modelEnemy_ = KamataEngine::Model::CreateFromOBJ("enemy", true);
-	modelDeathParticle_ = KamataEngine::Model::CreateFromOBJ("deathParticle", true);
-
-	camera_.farZ = 1000.0f;
+	using namespace KamataEngine;
+	playerModel_.reset(Model::CreateFromOBJ("player", true));
+	enemyModel_.reset(Model::CreateFromOBJ("enemy", true));
+	blockModel_.reset(Model::CreateFromOBJ("block", true));
 	camera_.Initialize();
+	camera_.rotation_ = {1.57079632679f, 0, 0};
+	camera_.UpdateMatrix();
 
-	debugCamera_ = new KamataEngine::DebugCamera(KamataEngine::WinApp::kWindowWidth, KamataEngine::WinApp::kWindowHeight);
-	debugCamera_->SetFarZ(1000.0f);
+	// 縦横の両方が収まる最小限の距離を現在の投影行列から求める。
+	const float cameraHeight = (std::max)((kHalfX + 0.6f) * camera_.matProjection.m[0][0], (kHalfZ + 0.6f) * camera_.matProjection.m[1][1]) + 0.65f;
+	camera_.translation_ = {0, cameraHeight, 0};
+	camera_.UpdateMatrix();
 
-	player_ = new Player();
-	const KamataEngine::Vector3 playerPosition = mapChipField_->GetMapChipPositionByIndex(24, 17);
-
-	player_->Initialize(model_, &camera_, playerPosition);
-	player_->SetMapChipField(mapChipField_);
-
-	enemySpawnY_ = playerPosition.y;
-	mapChipField_->UpdateFlowField(playerPosition);
-
-	SpawnEnemy({playerPosition.x + 13.0f, enemySpawnY_, playerPosition.z + 8.0f}, Enemy::DetectionMode::kRadius);
-	SpawnEnemy({playerPosition.x - 5.0f, enemySpawnY_, playerPosition.z + 2.0f}, Enemy::DetectionMode::kFieldOfView);
-	SpawnEnemy({playerPosition.x + 2.0f, enemySpawnY_, playerPosition.z - 7.0f}, Enemy::DetectionMode::kAlwaysChase);
-
-	deathParticles_ = new DeathParticles();
-	deathParticles_->Initialize(modelDeathParticle_, &camera_, playerPosition);
-
-	spawnWarningTransform_.Initialize();
-	spawnWarningColor_.Initialize();
-	spawnWarningColor_.SetColor({0.2f, 0.85f, 1.0f, 1.0f});
-
-	cameraController_ = new CameraController();
-	cameraController_->Initialize();
-	cameraController_->SetTarget(player_);
-	cameraController_->Reset();
-
-	camera_.matView = cameraController_->GetCamera().matView;
-	camera_.matProjection = cameraController_->GetCamera().matProjection;
-	camera_.TransferMatrix();
-	viewProjection_ = Multiply(camera_.matView, camera_.matProjection);
-
-	skydome_ = new Skydome();
-	skydome_->Initialize(modelSkydome_, &camera_);
-
-GenerateBlocks();
-
-floorTransform_.Initialize();
-floorTransform_.translation_ = {
-    (MapChipField::kNumBlockHorizontal - 1) * 0.5f,
-    -0.55f,
-    (MapChipField::kNumBlockVertical - 1) * 0.5f,
-};
-floorTransform_.scale_ = {
-    static_cast<float>(MapChipField::kNumBlockHorizontal),
-    0.10f,
-    static_cast<float>(MapChipField::kNumBlockVertical),
-};
-UpdateWorldTransform(floorTransform_);
-floorColor_.Initialize();
-floorColor_.SetColor({0.23f, 0.39f, 0.52f, 1.0f});
-slowColor_.Initialize();
-slowColor_.SetColor({0.56f, 0.34f, 0.17f, 1.0f});
-	laserTransform_.Initialize();
-	shotTransform_.Initialize();
-	attackColor_.Initialize();
-	attackColor_.SetColor({0.25f, 0.9f, 1.0f, 1.0f});
-	InitializeScoreItems(playerPosition);
-}
-
-void GameScene::SpawnEnemy(const KamataEngine::Vector3& position, Enemy::DetectionMode detectionMode) {
-	if (!mapChipField_->IsFlowWalkable(position)) {
-		return;
+	for (auto* transform : {&playerTransform_, &lampTransform_, &beamTransform_}) {
+		transform->Initialize();
 	}
+	const auto initialize = [](auto& transforms) {
+		for (auto& transform : transforms) {
+			transform.Initialize();
+		}
+	};
+	initialize(doorTiles_);
+	initialize(enemyTransforms_);
+	initialize(friendlyTransforms_);
+	initialize(hostileTransforms_);
+	initialize(sampleTransforms_);
 
-	Enemy* enemy = new Enemy();
-	enemy->Initialize(modelEnemy_, &camera_, position);
-	enemy->SetTarget(player_, detectionMode);
-	enemy->SetMapChipField(mapChipField_);
-	enemies_.push_back(enemy);
+	const Vector4 palette[] = {
+	    {0.07f, 0.16f, 0.24f, 1},
+        {0.25f, 0.39f, 0.45f, 1},
+        {0.55f, 0.93f, 1,     1},
+        {1,     0.4f,  0.45f, 1},
+        {0.48f, 0.91f, 0.76f, 1},
+        {0.73f, 0.55f, 1,     1},
+        {1,     0.86f, 0.36f, 1},
+	    {0.4f,  0.94f, 1,     1},
+        {1,     0.26f, 0.32f, 1},
+        {1,     0.74f, 0.2f,  1},
+        {1,     0.9f,  0.42f, 1},
+        {0.76f, 0.23f, 0.32f, 1},
+        {0.26f, 1,     0.73f, 1},
+	};
+	static_assert(std::size(palette) == static_cast<int>(Paint::Count));
+	for (std::size_t i = 0; i < colors_.size(); ++i) {
+		colors_[i].Initialize();
+		colors_[i].SetColor(palette[i]);
+	}
+	const auto texture = TextureManager::Load("white1x1.png");
+	for (auto& digit : digits_) {
+		for (auto& segment : digit) {
+			segment.reset(Sprite::Create(texture, {0, 0}));
+		}
+	}
+	for (auto& sprite : flightSprites_) {
+		sprite.reset(Sprite::Create(texture, {0, 0}));
+		sprite->SetSize({8, 8});
+		sprite->SetColor({1, 0.74f, 0.2f, 1});
+	}
+	// 1枚のモデルを引き伸ばさず、正方形の床タイルを並べる。
+	constexpr float tileSize = 2.5f;
+	constexpr int columns = 17;
+	constexpr int rows = 10;
+	for (int z = 0; z < rows; ++z) {
+		for (int x = 0; x < columns; ++x) {
+			auto& tile = floorTiles_.emplace_back();
+			tile.Initialize();
+			Pose(tile, {(x - (columns - 1) * 0.5f) * tileSize, (z - (rows - 1) * 0.5f) * tileSize}, -0.56f, {tileSize, 0.1f, tileSize});
+		}
+	}
+	Pose(lampTransform_, {0, 10}, 0.35f, {0.92f, 0.92f, 0.92f});
+	for (std::size_t i = 0; i < doorTiles_.size(); ++i) {
+		Pose(doorTiles_[i], {static_cast<float>(i) - 1.5f, 12}, 0, {1, 1, 1});
+	}
+	LoadRoom(1);
 }
 
-std::optional<KamataEngine::Vector3> GameScene::FindSpawnPosition(const KamataEngine::Vector3& playerPosition, const KamataEngine::Matrix4x4& viewProjection, bool spawnInsideScreen) {
-	constexpr int kMaxAttempts = 32;
-	constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
+void GameScene::LoadRoom(int number) {
+	room_ = number;
+	player_ = {0, -9};
+	enemies_.clear();
+	friendly_.clear();
+	hostile_.clear();
+	samples_.clear();
+	doorsOpen_ = rewardPending_ = false;
+	dashFrames_ = dashCooldown_ = invulnerable_ = cooldown_ = beamCooldown_ = beamFrames_ = 0;
+	goal_ = -1;
+	const auto now = Clock::now();
+	survivalDeadline_ = now + std::chrono::seconds(60);
+	nextSpawn_ = now + std::chrono::seconds(4);
+	secondsLeft_ = 60;
+	spawnIndex_ = bossPattern_ = 0;
+	bossMovePhase_ = 0.0f;
 
-	std::uniform_real_distribution<float> angleDistribution{0.0f, kTwoPi};
-	std::uniform_real_distribution<float> radiusDistribution{
-	    spawnInsideScreen ? kMinSpawnDistance : 20.0f,
-	    spawnInsideScreen ? 9.0f : 40.0f,
+	const float halfX = static_cast<float>(kHalfX);
+	const float halfZ = static_cast<float>(kHalfZ);
+	const float northHalf = (halfX - 1.5f) * 0.5f;
+	walls_ = {
+	    {{-halfX, 0},                {0.5f, halfZ + 0.5f}},
+	    {{halfX, 0},                 {0.5f, halfZ + 0.5f}},
+	    {{0, -halfZ},                {halfX + 0.5f, 0.5f}},
+	    {{-2.0f - northHalf, halfZ}, {northHalf, 0.5f}   },
+	    {{2.0f + northHalf, halfZ},  {northHalf, 0.5f}   },
 	};
 
-	const float screenLimit = spawnInsideScreen ? 0.9f : 1.1f;
+	if (number == 1) {
+		walls_.push_back({
+		    {0,    1    },
+            {3.5f, 0.65f}
+        });
+		enemies_ = {
+		    {{-13, 6}, false, 2, 0},
+            {{-6, 7},  false, 2, 0},
+            {{0, 8},   false, 2, 0},
+            {{6, 7},   false, 2, 0},
+            {{13, 6},  false, 2, 0}
+        };
+	} else if (number == 2) {
+		walls_.push_back({
+		    {-6, -1   },
+            {3,  0.65f}
+        });
+		walls_.push_back({
+		    {6, 3    },
+            {3, 0.65f}
+        });
+		enemies_ = {
+		    {{-12, 4}, true, 3, 45 },
+            {{12, 5},  true, 3, 68 },
+            {{-6, 8},  true, 3, 84 },
+            {{6, 8},   true, 3, 103}
+        };
+	} else {
+		walls_.push_back({
+		    {-11,  1   },
+            {0.8f, 2.6f}
+        });
+		walls_.push_back({
+		    {11,   1   },
+            {0.8f, 2.6f}
+        });
+		enemies_ = {
+		    {{0, 5}, true, kBossHp, 76}
+        };
+	}
+	BuildWallTiles();
+	RebuildPaths();
+	UpdateGeometry();
+	UpdateCaption();
+}
 
-	for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
-		const float angle = angleDistribution(randomEngine_);
-		const float radius = radiusDistribution(randomEngine_);
-		const KamataEngine::Vector3 candidate{
-		    playerPosition.x + std::cos(angle) * radius,
-		    enemySpawnY_,
-		    playerPosition.z + std::sin(angle) * radius,
-		};
-
-		if (!mapChipField_->IsFlowWalkable(candidate)) {
-			continue;
-		}
-
-		if (IsInsideScreen(candidate, viewProjection, screenLimit) != spawnInsideScreen) {
-			continue;
-		}
-
-		bool tooCloseToEnemy = false;
-
-		for (Enemy* enemy : enemies_) {
-			if (enemy && DistanceSquaredXZ(candidate, enemy->GetWorldPosition()) < kMinEnemySpacing * kMinEnemySpacing) {
-				tooCloseToEnemy = true;
-				break;
+void GameScene::BuildWallTiles() {
+	wallTiles_.clear();
+	for (const Box& wall : walls_) {
+		// 描画のタイル配置と既存の壁判定の外周を揃える。
+		const float width = 2.0f * wall.half.x;
+		const float depth = 2.0f * wall.half.y;
+		const int columns = static_cast<int>(std::ceil(width));
+		const int rows = static_cast<int>(std::ceil(depth));
+		const float tileWidth = width / columns;
+		const float tileDepth = depth / rows;
+		for (int z = 0; z < rows; ++z) {
+			for (int x = 0; x < columns; ++x) {
+				auto& tile = wallTiles_.emplace_back();
+				tile.Initialize();
+				const Vec2 position{
+				    wall.center.x - wall.half.x + (x + 0.5f) * tileWidth,
+				    wall.center.y - wall.half.y + (z + 0.5f) * tileDepth,
+				};
+				Pose(tile, position, 0, {tileWidth, 1, tileDepth});
 			}
 		}
-
-		if (!tooCloseToEnemy) {
-			return candidate;
-		}
 	}
+}
 
+std::optional<float> GameScene::HitBox(Vec2 from, Vec2 to, Box box) {
+	from = Sub(from, box.center);
+	to = Sub(to, box.center);
+	float enter = 0, leave = 1;
+	const auto clip = [&](float start, float end, float half) {
+		const float delta = end - start;
+		if (std::abs(delta) < 0.000001f) {
+			return std::abs(start) <= half;
+		}
+		float a = (-half - start) / delta;
+		float b = (half - start) / delta;
+		if (a > b) {
+			std::swap(a, b);
+		}
+		enter = (std::max)(enter, a);
+		leave = (std::min)(leave, b);
+		return enter <= leave;
+	};
+	if (clip(from.x, to.x, box.half.x) && clip(from.y, to.y, box.half.y)) {
+		return enter;
+	}
 	return std::nullopt;
 }
 
-void GameScene::UpdateEnemySpawning(const KamataEngine::Matrix4x4& viewProjection) {
-	const KamataEngine::Vector3& playerPosition = player_->GetWorldTransform().translation_;
+std::optional<float> GameScene::WallHit(Vec2 from, Vec2 to, float padding) const {
+	std::optional<float> first;
+	const auto check = [&](Box wall) {
+		wall.half = Add(wall.half, {padding, padding});
+		const auto hit = HitBox(from, to, wall);
+		if (hit && (!first || *hit < *first)) {
+			first = hit;
+		}
+	};
+	for (const Box& wall : walls_) {
+		check(wall);
+	}
+	if (!doorsOpen_) {
+		check({
+		    {0, 12  },
+            {2, 0.5f}
+        });
+	}
+	return first;
+}
 
-	if (pendingSpawnPosition_) {
-		--spawnWarningFrames_;
+bool GameScene::CanMove(Vec2 from, Vec2 to, float radius) const { return std::abs(to.x) < kHalfX + 0.6f && to.y > -12.6f && to.y < 12.6f && !WallHit(from, to, radius); }
 
-		if (spawnWarningFrames_ == 0) {
-			const KamataEngine::Vector3 position = *pendingSpawnPosition_;
-			pendingSpawnPosition_.reset();
+GameScene::Vec2 GameScene::Slide(Vec2 point, Vec2 delta, float radius) const {
+	const Vec2 nextX{point.x + delta.x, point.y};
+	if (CanMove(point, nextX, radius)) {
+		point = nextX;
+	}
+	const Vec2 nextZ{point.x, point.y + delta.y};
+	if (CanMove(point, nextZ, radius)) {
+		point = nextZ;
+	}
+	return point;
+}
 
-			if (enemies_.size() < kMaxEnemies && DistanceSquaredXZ(position, playerPosition) >= kMinSpawnDistance * kMinSpawnDistance) {
-				SpawnEnemy(position, Enemy::DetectionMode::kAlwaysChase);
+void GameScene::UpdatePlayer() {
+	auto* input = KamataEngine::Input::GetInstance();
+	const bool left = input->PushKey(DIK_A) || input->PushKey(DIK_LEFT);
+	const bool right = input->PushKey(DIK_D) || input->PushKey(DIK_RIGHT);
+	const bool up = input->PushKey(DIK_W) || input->PushKey(DIK_UP);
+	const bool down = input->PushKey(DIK_S) || input->PushKey(DIK_DOWN);
+	// カメラ空間の右・上をXZ平面に投影して、画面基準で移動する。
+	const auto& view = camera_.matView.m;
+	const Vec2 screenRight = Unit({view[0][0], view[2][0]});
+	const Vec2 screenUp = Unit({view[0][1], view[2][1]});
+	const float horizontal = static_cast<float>(right) - static_cast<float>(left);
+	const float vertical = static_cast<float>(up) - static_cast<float>(down);
+	const Vec2 direction = Unit(Add(Scale(screenRight, horizontal), Scale(screenUp, vertical)));
+	if (dashCooldown_ > 0)
+		--dashCooldown_;
+	if (dashFrames_ > 0)
+		--dashFrames_;
+	if (invulnerable_ > 0)
+		--invulnerable_;
+	const bool rightMouseDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+	const bool rightMousePressed = rightMouseDown && !wasRightMouseDown_;
+	wasRightMouseDown_ = rightMouseDown;
+	const bool dash = (rightMousePressed && GetActiveWindow() != nullptr) || input->TriggerKey(DIK_LSHIFT) || input->TriggerKey(DIK_RSHIFT);
+	if (dash && dashCooldown_ == 0) {
+		if (Length(direction) <= 0.0f) {
+			UpdateAim();
+		}
+		dashDirection_ = Length(direction) > 0 ? direction : aim_;
+		dashFrames_ = 14;
+		dashCooldown_ = 41;
+	}
+	player_ = Slide(player_, dashFrames_ > 0 ? Scale(dashDirection_, 0.32f) : Scale(direction, 0.13f), kPlayerRadius);
+}
+
+bool GameScene::UpdateAim() {
+	POINT mouse{};
+	RECT client{};
+	const HWND window = GetActiveWindow();
+	if (!window || !GetCursorPos(&mouse) || !ScreenToClient(window, &mouse) || !GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0 || !PtInRect(&client, mouse)) {
+		return false;
+	}
+	const float nx = 2.0f * mouse.x / client.right - 1.0f;
+	const float ny = 1.0f - 2.0f * mouse.y / client.bottom;
+	float vp[4][4]{};
+	for (int row = 0; row < 4; ++row) {
+		for (int column = 0; column < 4; ++column) {
+			for (int k = 0; k < 4; ++k) {
+				vp[row][column] += camera_.matView.m[row][k] * camera_.matProjection.m[k][column];
+			}
+		}
+	}
+	const float a = vp[0][0] - nx * vp[0][3];
+	const float b = vp[2][0] - nx * vp[2][3];
+	const float c = vp[0][1] - ny * vp[0][3];
+	const float d = vp[2][1] - ny * vp[2][3];
+	const float w = vp[3][3] + kShotY * vp[1][3];
+	const float e = nx * w - vp[3][0] - kShotY * vp[1][0];
+	const float f = ny * w - vp[3][1] - kShotY * vp[1][1];
+	const float determinant = a * d - b * c;
+	if (std::abs(determinant) > 0.000001f) {
+		const Vec2 target{(e * d - b * f) / determinant, (a * f - e * c) / determinant};
+		const Vec2 difference = Sub(target, player_);
+		if (std::isfinite(target.x) && std::isfinite(target.y) && Length(difference) > 0.001f && target.x * vp[0][3] + target.y * vp[2][3] + w > 0) {
+			aim_ = Unit(difference);
+			return true;
+		}
+	}
+	return false;
+}
+
+int GameScene::Cell(Vec2 position) {
+	const int x = static_cast<int>(std::floor(position.x + 0.5f)) + kHalfX;
+	const int z = static_cast<int>(std::floor(position.y + 0.5f)) + kHalfZ;
+	return x >= 0 && x < kColumns && z >= 0 && z < kRows ? z * kColumns + x : -1;
+}
+
+GameScene::Vec2 GameScene::Center(int cell) { return {static_cast<float>(cell % kColumns - kHalfX), static_cast<float>(cell / kColumns - kHalfZ)}; }
+
+void GameScene::RebuildPaths() {
+	int goal = Cell(player_);
+	if (goal >= 0 && !CanMove(Center(goal), Center(goal), kEnemyMoveRadius)) {
+		goal = -1;
+		for (const auto& offset : kNeighbors) {
+			const int candidate = Cell(Add(player_, {static_cast<float>(offset[0]), static_cast<float>(offset[1])}));
+			if (candidate >= 0 && CanMove(player_, Center(candidate), kEnemyMoveRadius)) {
+				goal = candidate;
+				break;
+			}
+		}
+	}
+	if (goal == goal_)
+		return;
+	goal_ = goal;
+	paths_.fill(kUnreachable);
+	if (goal < 0)
+		return;
+	std::queue<int> open;
+	paths_[goal] = 0;
+	open.push(goal);
+	while (!open.empty()) {
+		const int cell = open.front();
+		open.pop();
+		const Vec2 from = Center(cell);
+		for (const auto& offset : kNeighbors) {
+			const Vec2 to = Add(from, {static_cast<float>(offset[0]), static_cast<float>(offset[1])});
+			const int next = Cell(to);
+			if (next >= 0 && paths_[next] == kUnreachable && CanMove(from, to, kEnemyMoveRadius)) {
+				paths_[next] = paths_[cell] + 1;
+				open.push(next);
+			}
+		}
+	}
+}
+
+void GameScene::MoveEnemy(Enemy& enemy) {
+	Vec2 target = player_;
+	if (CanMove(enemy.position, target, kEnemyMoveRadius)) {
+		enemy.waypoint = -1;
+	} else {
+		if (enemy.waypoint < 0) {
+			const int cell = Cell(enemy.position);
+			if (cell < 0)
+				return;
+			int best = cell;
+			const Vec2 center = Center(cell);
+			for (const auto& offset : kNeighbors) {
+				const int candidate = Cell(Add(center, {static_cast<float>(offset[0]), static_cast<float>(offset[1])}));
+				if (candidate >= 0 && paths_[candidate] < paths_[best] && CanMove(enemy.position, Center(candidate), kEnemyMoveRadius)) {
+					best = candidate;
+				}
+			}
+			if (best == cell && (Length(Sub(center, enemy.position)) < 0.01f || !CanMove(enemy.position, center, kEnemyMoveRadius)))
+				return;
+			enemy.waypoint = best;
+		}
+		target = Center(enemy.waypoint);
+	}
+	const Vec2 diff = Sub(target, enemy.position);
+	const float distance = Length(diff);
+	const float step = (std::min)(distance, enemy.shooter ? 0.035f : 0.047f);
+	const Vec2 next = Add(enemy.position, Scale(Unit(diff), step));
+	if (CanMove(enemy.position, next, kEnemyMoveRadius)) {
+		enemy.position = next;
+		if (distance > 0.00001f)
+			enemy.yaw = std::atan2(diff.x, diff.y);
+	} else {
+		enemy.waypoint = -1;
+	}
+	if (distance <= step)
+		enemy.waypoint = -1;
+}
+
+void GameScene::HitPlayer() {
+	if (invulnerable_ == 0 && dashFrames_ <= 6 && hp_ > 0) {
+		--hp_;
+		invulnerable_ = 52;
+	}
+}
+
+float GameScene::EnemyRadius() const { return room_ == 3 ? kBossRadius : kEnemyMoveRadius; }
+
+void GameScene::UpdateSurvival(Clock::time_point now) {
+	const int seconds = static_cast<int>(std::chrono::ceil<std::chrono::seconds>(survivalDeadline_ - now).count());
+	if (seconds != secondsLeft_) {
+		secondsLeft_ = (std::max)(0, seconds);
+		UpdateCaption();
+	}
+	if (secondsLeft_ == 0 || now < nextSpawn_) {
+		return;
+	}
+
+	const bool late = secondsLeft_ <= 25;
+	nextSpawn_ = now + std::chrono::milliseconds(room_ == 1 ? (late ? 1400 : 2100) : (late ? 1750 : 2500));
+	constexpr Vec2 entrances[] = {
+	    {-18, 7  },
+        {18,  6  },
+        {-16, -8 },
+        {16,  -8 },
+        {-8,  10 },
+        {8,   10 },
+        {-18, 0  },
+        {18,  0  },
+        {-10, -10},
+        {10,  -10},
+        {0,   10 },
+        {0,   -10},
+	};
+	int remaining = late ? 4 : 3;
+	const std::size_t limit = room_ == 1 ? 10 : 8;
+	for (std::size_t attempt = 0; attempt < std::size(entrances) && remaining > 0 && enemies_.size() < limit; ++attempt) {
+		const auto position = entrances[spawnIndex_++ % std::size(entrances)];
+		const bool occupied = std::any_of(enemies_.begin(), enemies_.end(), [&](const Enemy& enemy) { return Length(Sub(enemy.position, position)) < 1.4f; });
+		if (!occupied && Length(Sub(player_, position)) > 4.0f && CanMove(position, position, kEnemyMoveRadius)) {
+			const bool shooter = room_ == 2;
+			enemies_.push_back({position, shooter, shooter ? 3 : 2, 42 + remaining * 9});
+			--remaining;
+		}
+	}
+}
+
+void GameScene::UpdateBoss(Enemy& boss) {
+	constexpr float kTwoPi = 6.28318530718f;
+	const bool secondPhase = boss.hp <= kBossHp / 2;
+	bossMovePhase_ = std::fmod(bossMovePhase_ + (secondPhase ? 0.016f : 0.011f), kTwoPi);
+	const Vec2 next{7.6f * std::sin(bossMovePhase_), 3.0f + 2.4f * std::cos(bossMovePhase_)};
+	boss.position = Slide(boss.position, Sub(next, boss.position), kBossRadius);
+
+	const Vec2 toward = Sub(player_, boss.position);
+	boss.yaw = std::atan2(toward.x, toward.y);
+	if (Length(toward) < EnemyRadius() + kPlayerRadius) {
+		HitPlayer();
+	}
+	if (--boss.timer > 0) {
+		return;
+	}
+
+	const auto emit = [&](float angle, float speed, ShotKind kind) {
+		if (hostile_.size() >= kShotLimit) {
+			return;
+		}
+		const Vec2 direction{std::sin(angle), std::cos(angle)};
+		const Vec2 muzzle = Add(boss.position, Scale(direction, kBossRadius + 0.10f));
+		if (!WallHit(boss.position, muzzle, 0.10f)) {
+			hostile_.push_back({muzzle, Scale(direction, speed), 120, kind});
+		}
+	};
+
+	const int pattern = bossPattern_ % 4;
+	const float rotation = bossPattern_ * 0.38f;
+	++bossPattern_;
+	switch (pattern) {
+	case 0: {
+		const int count = secondPhase ? 24 : 18;
+		for (int i = 0; i < count; ++i) {
+			emit(rotation + kTwoPi * i / count, 0.14f, ShotKind::Ring);
+		}
+		break;
+	}
+	case 1:
+		for (int i = -3; i <= 3; ++i) {
+			emit(boss.yaw + i * 0.19f, 0.19f, ShotKind::Fan);
+		}
+		break;
+	case 2:
+		for (int arm = 0; arm < 4; ++arm) {
+			for (int i = 0; i < 4; ++i) {
+				emit(rotation + arm * kTwoPi / 4 + i * 0.24f, 0.12f + i * 0.026f, ShotKind::Spiral);
+			}
+		}
+		break;
+	case 3:
+		for (int i = -2; i <= 2; ++i) {
+			emit(boss.yaw + i * 0.15f, 0.24f, ShotKind::Burst);
+			emit(boss.yaw + i * 0.15f + 0.075f, 0.125f, ShotKind::Burst);
+		}
+		break;
+	}
+	boss.timer = secondPhase ? 30 : 46;
+}
+
+void GameScene::UpdateEnemies() {
+	if (enemies_.empty())
+		return;
+	if (room_ == 3) {
+		UpdateBoss(enemies_.front());
+		return;
+	}
+	RebuildPaths();
+	for (Enemy& enemy : enemies_) {
+		const Vec2 diff = Sub(player_, enemy.position);
+		const bool hasShot = enemy.shooter && Length(diff) <= 13.0f && !WallHit(enemy.position, player_, 0);
+		if (hasShot) {
+			const float angle = std::atan2(diff.x, diff.y);
+			enemy.yaw = angle;
+			if (--enemy.timer <= 0) {
+				for (float offset : {-0.24f, 0.0f, 0.24f}) {
+					if (hostile_.size() >= kShotLimit)
+						break;
+					const float heading = angle + offset;
+					hostile_.push_back({
+					    enemy.position, {0.16f * std::sin(heading), 0.16f * std::cos(heading)}
+                    });
+				}
+				enemy.timer = secondsLeft_ <= 25 ? 61 : 75;
 			}
 		} else {
-			const float progress = 1.0f - static_cast<float>(spawnWarningFrames_) / static_cast<float>(kSpawnWarningFrames);
-			const float pulse = 0.9f + 0.3f * std::sin(progress * 6.0f * std::numbers::pi_v<float>);
+			MoveEnemy(enemy);
+		}
+		if (Length(Sub(player_, enemy.position)) < kPlayerRadius + EnemyRadius())
+			HitPlayer();
+	}
+}
 
-			spawnWarningTransform_.scale_ = {pulse, 0.12f, pulse};
-			UpdateWorldTransform(spawnWarningTransform_);
+void GameScene::UpdateCombat(bool mouseAimValid) {
+	auto* input = KamataEngine::Input::GetInstance();
+	if (cooldown_ > 0)
+		--cooldown_;
+	if (beamCooldown_ > 0)
+		--beamCooldown_;
+	if (beamFrames_ > 0)
+		--beamFrames_;
+	const bool fire = mouseAimValid && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+	if (fire && cooldown_ == 0 && friendly_.size() < kShotLimit) {
+		friendly_.push_back({player_, Scale(aim_, 0.48f)});
+		cooldown_ = shotInterval_;
+	}
+	if (input->TriggerKey(DIK_Z) && beamCooldown_ == 0) {
+		beamStart_ = player_;
+		const Vec2 end = Add(player_, Scale(aim_, 24));
+		float first = WallHit(player_, end, 0).value_or(1.0f);
+		auto closest = enemies_.end();
+		for (auto enemy = enemies_.begin(); enemy != enemies_.end(); ++enemy) {
+			const auto hit = HitBox(
+			    player_, end,
+			    {
+			        enemy->position, {EnemyRadius(), EnemyRadius()}
+            });
+			if (hit && *hit < first) {
+				first = *hit;
+				closest = enemy;
+			}
+		}
+		if (closest != enemies_.end() && --closest->hp <= 0) {
+			if (samples_.size() < sampleTransforms_.size())
+				samples_.push_back({closest->position});
+			enemies_.erase(closest);
+		}
+		beamEnd_ = Add(player_, Scale(Sub(end, player_), first));
+		beamFrames_ = 6;
+		beamCooldown_ = 70;
+	}
+}
+
+void GameScene::UpdateShots() {
+	for (auto shot = friendly_.begin(); shot != friendly_.end();) {
+		const Vec2 next = Add(shot->position, shot->velocity);
+		const auto wall = WallHit(shot->position, next, 0.06f);
+		float first = wall.value_or(1.0f);
+		auto closest = enemies_.end();
+		for (auto enemy = enemies_.begin(); enemy != enemies_.end(); ++enemy) {
+			const auto hit = HitBox(
+			    shot->position, next,
+			    {
+			        enemy->position, {EnemyRadius(), EnemyRadius()}
+            });
+			if (hit && (*hit < first || (!wall && closest == enemies_.end() && *hit == first))) {
+				first = *hit;
+				closest = enemy;
+			}
+		}
+		const bool hitEnemy = closest != enemies_.end();
+		if (hitEnemy && --closest->hp <= 0) {
+			if (samples_.size() < sampleTransforms_.size())
+				samples_.push_back({closest->position});
+			enemies_.erase(closest);
+		}
+		if (wall || hitEnemy || --shot->life <= 0) {
+			shot = friendly_.erase(shot);
+		} else {
+			shot->position = next;
+			++shot;
 		}
 	}
+	for (auto shot = hostile_.begin(); shot != hostile_.end();) {
+		const Vec2 next = Add(shot->position, shot->velocity);
+		const auto wall = WallHit(shot->position, next, 0.10f);
+		const auto hit = HitBox(
+		    shot->position, next,
+		    {
+		        player_, {kPlayerRadius, kPlayerRadius}
+        });
+		const bool hitPlayer = hit && (!wall || *hit < *wall) && dashFrames_ <= 6;
+		if (hitPlayer)
+			HitPlayer();
+		if (wall || hitPlayer || --shot->life <= 0) {
+			shot = hostile_.erase(shot);
+		} else {
+			shot->position = next;
+			++shot;
+		}
+	}
+}
 
-	if (enemies_.size() >= kMaxEnemies) {
+std::optional<GameScene::Vec2> GameScene::Project(Vec2 position) const {
+	const float point[] = {position.x, 0.2f, position.y, 1.0f};
+	float view[4]{}, clip[4]{};
+	for (int row = 0; row < 4; ++row) {
+		for (int col = 0; col < 4; ++col)
+			view[col] += point[row] * camera_.matView.m[row][col];
+	}
+	for (int row = 0; row < 4; ++row) {
+		for (int col = 0; col < 4; ++col)
+			clip[col] += view[row] * camera_.matProjection.m[row][col];
+	}
+	if (clip[3] <= 0.000001f)
+		return std::nullopt;
+	return Vec2{(1 + clip[0] / clip[3]) * Width() * 0.5f, (1 - clip[1] / clip[3]) * Height() * 0.5f};
+}
+
+void GameScene::UpdateSamples() {
+	for (auto flight = flights_.begin(); flight != flights_.end();) {
+		if (++flight->age >= kFlightFrames) {
+			score_ += 100;
+			flight = flights_.erase(flight);
+		} else {
+			++flight;
+		}
+	}
+	for (auto sample = samples_.begin(); sample != samples_.end();) {
+		const Vec2 diff = Sub(player_, sample->position);
+		const float distance = Length(diff);
+		const bool clear = !WallHit(sample->position, player_, 0.03f);
+		if (clear && distance <= 0.48f && flights_.size() < flightSprites_.size()) {
+			flights_.push_back({Project(sample->position).value_or(Vec2{Width() / 2, Height() / 2})});
+			sample = samples_.erase(sample);
+			continue;
+		}
+		if (clear && distance <= 4.0f)
+			sample->attracting = true;
+		if (sample->attracting && clear) {
+			sample->speed = (std::min)(0.27f, sample->speed + 0.015f);
+			sample->position = Add(sample->position, Scale(Unit(diff), (std::min)(distance, sample->speed)));
+		}
+		++sample;
+	}
+}
+
+void GameScene::UpdateCaption() {
+	const HWND window = GetActiveWindow();
+	if (!window)
 		return;
-	}
-
-	if (--spawnIntervalFrames_ > 0) {
-		return;
-	}
-
-	spawnIntervalFrames_ = kSpawnIntervalFrames;
-	const bool spawnInsideScreen = spawnInsideNext_;
-	spawnInsideNext_ = !spawnInsideNext_;
-
-	const auto position = FindSpawnPosition(playerPosition, viewProjection, spawnInsideScreen);
-
-	if (!position) {
-		return;
-	}
-
-	if (spawnInsideScreen) {
-		pendingSpawnPosition_ = *position;
-		spawnWarningFrames_ = kSpawnWarningFrames;
-
-		spawnWarningTransform_.translation_ = *position;
-		spawnWarningTransform_.scale_ = {0.9f, 0.12f, 0.9f};
-		UpdateWorldTransform(spawnWarningTransform_);
-	} else {
-		SpawnEnemy(*position, Enemy::DetectionMode::kAlwaysChase);
-	}
+	std::wstring title = L"Shinkaito | Room " + std::to_wstring(room_) + L"/3";
+	if (won_)
+		title += L" | CLEAR! R: Restart";
+	else if (hp_ <= 0)
+		title += L" | GAME OVER | R: Restart";
+	else if (rewardPending_)
+		title += L" | Reward: [1] Faster fire  [2] Max HP +1 / Heal +2";
+	else if (doorsOpen_)
+		title += L" | Go to the north door";
+	else if (room_ < 3)
+		title += L" | Survive: " + std::to_wstring(secondsLeft_) + L"s";
+	else
+		title += L" | BOSS";
+	SetWindowTextW(window, title.c_str());
 }
 
-void GameScene::GenerateBlocks() {
-worldTransformBlocks_.resize(MapChipField::kNumBlockVertical);
-
-for (uint32_t z = 0; z < MapChipField::kNumBlockVertical; ++z) {
-auto& row = worldTransformBlocks_[z];
-row.resize(MapChipField::kNumBlockHorizontal);
-
-for (uint32_t x = 0; x < MapChipField::kNumBlockHorizontal; ++x) {
-const MapChipType type = mapChipField_->GetMapChipTypeByIndex(x, z);
-if (type == MapChipType::kBlank) {
-continue;
-}
-
-auto*& block = row[x];
-block = new KamataEngine::WorldTransform();
-block->Initialize();
-block->translation_ = mapChipField_->GetMapChipPositionByIndex(x, z);
-
-if (type == MapChipType::kSlow) {
-block->translation_.y = -0.51f;
-block->scale_ = {1.0f, 0.04f, 1.0f};
-}
-UpdateWorldTransform(*block);
-}
-}
-}
 void GameScene::Update() {
-#ifdef _DEBUG
-	if (KamataEngine::Input::GetInstance()->TriggerKey(DIK_TAB)) {
-		isDebugCameraActive_ = !isDebugCameraActive_;
+	auto* input = KamataEngine::Input::GetInstance();
+	if (input->TriggerKey(DIK_R)) {
+		hp_ = maxHp_ = kStartHp;
+		score_ = 0;
+		shotInterval_ = 11;
+		won_ = false;
+		flights_.clear();
+		LoadRoom(1);
+		return;
 	}
-#endif
-
-	if (player_) {
-		player_->Update();
-		mapChipField_->UpdateFlowField(player_->GetWorldTransform().translation_);
+	UpdateSamples();
+	if (won_ || hp_ <= 0) {
+		UpdateGeometry();
+		return;
+	}
+	UpdatePlayer();
+	const bool mouseAimValid = UpdateAim();
+	if (room_ < 3 && !doorsOpen_ && !rewardPending_) {
+		UpdateSurvival(Clock::now());
+		if (secondsLeft_ == 0)
+			hostile_.clear();
+	}
+	UpdateCombat(mouseAimValid);
+	UpdateShots();
+	if (room_ == 3 || secondsLeft_ > 0) {
+		UpdateEnemies();
 	}
 
-	for (Enemy* enemy : enemies_) {
-		if (enemy) {
-			enemy->Update();
+	if (hp_ <= 0) {
+		UpdateGeometry();
+		UpdateCaption();
+		return;
+	}
+	const bool stageCleared = room_ < 3 ? secondsLeft_ == 0 : enemies_.empty();
+	if (stageCleared && !doorsOpen_ && !rewardPending_) {
+		enemies_.clear();
+		hostile_.clear();
+		if (room_ == 3) {
+			won_ = true;
+			doorsOpen_ = true;
+		} else {
+			rewardPending_ = true;
+		}
+		UpdateCaption();
+	}
+	if (rewardPending_) {
+		const bool fireReward = input->TriggerKey(DIK_1);
+		const bool hpReward = input->TriggerKey(DIK_2);
+		if (fireReward || hpReward) {
+			if (fireReward)
+				shotInterval_ = (std::max)(5, shotInterval_ - 2);
+			else {
+				++maxHp_;
+				hp_ = (std::min)(maxHp_, hp_ + 2);
+			}
+			rewardPending_ = false;
+			doorsOpen_ = true;
+			UpdateCaption();
 		}
 	}
-
-	if (deathParticles_) {
-		deathParticles_->Update();
+	if (room_ < 3 && doorsOpen_ && player_.y >= 12.1f && std::abs(player_.x) < 1.6f) {
+		LoadRoom(room_ + 1);
+		return;
 	}
-
-	if (skydome_) {
-		skydome_->Update();
-	}
-
-
-	cameraController_->Update();
-
-	if (isDebugCameraActive_) {
-		debugCamera_->Update();
-		camera_.matView = debugCamera_->GetCamera().matView;
-		camera_.matProjection = debugCamera_->GetCamera().matProjection;
-	} else {
-		camera_.matView = cameraController_->GetCamera().matView;
-		camera_.matProjection = cameraController_->GetCamera().matProjection;
-	}
-
-	camera_.TransferMatrix();
-	viewProjection_ = Multiply(camera_.matView, camera_.matProjection);
-
-	UpdateEnemySpawning(viewProjection_);
-	UpdateWallAttack();
-	UpdateScoreFlights();
-	UpdateScoreItems();
-	CheckAllCollisions();
+	UpdateGeometry();
 }
 
-void GameScene::CheckAllCollisions() {
-	const AABB playerAabb = player_->GetAABB();
-
-	for (Enemy* enemy : enemies_) {
-		if (enemy && IsCollision(playerAabb, enemy->GetAABB())) {
-			player_->OnCollision(enemy);
-			enemy->OnCollision(player_);
-		}
+void GameScene::UpdateGeometry() {
+	Pose(playerTransform_, player_, 0, {kPlayerScale, kPlayerScale, kPlayerScale}, std::atan2(aim_.x, aim_.y));
+	std::size_t i = 0;
+	for (const Enemy& enemy : enemies_) {
+		const float size = room_ == 3 ? kBossScale : enemy.shooter ? kShooterScale : kSmallEnemyScale;
+		Pose(enemyTransforms_[i++], enemy.position, 0, {size, size, size}, enemy.yaw);
+	}
+	i = 0;
+	for (const Shot& shot : friendly_) {
+		Pose(friendlyTransforms_[i++], shot.position, kShotY, {0.13f, 0.13f, 0.30f}, std::atan2(shot.velocity.x, shot.velocity.y));
+	}
+	i = 0;
+	for (const Shot& shot : hostile_) {
+		Pose(hostileTransforms_[i++], shot.position, kShotY, {0.24f, 0.22f, 0.24f});
+	}
+	i = 0;
+	for (const Sample& sample : samples_) {
+		Pose(sampleTransforms_[i++], sample.position, 0.2f, {0.23f, 0.23f, 0.23f}, 0.78f);
+	}
+	if (beamFrames_ > 0) {
+		const Vec2 diff = Sub(beamEnd_, beamStart_);
+		Pose(beamTransform_, Add(beamStart_, Scale(diff, 0.5f)), kShotY, {0.10f, 0.10f, Length(diff)}, std::atan2(diff.x, diff.y));
 	}
 }
 
 void GameScene::Draw() {
-	if (skydome_) {
-		skydome_->Draw();
+	for (auto& tile : floorTiles_) {
+		blockModel_->Draw(tile, camera_, Color(Paint::Floor));
 	}
-
-	if (player_) {
-		player_->Draw();
+	for (auto& tile : wallTiles_) {
+		blockModel_->Draw(tile, camera_, Color(Paint::Rock));
 	}
-
-	for (Enemy* enemy : enemies_) {
-		if (enemy && IsInsideScreen(enemy->GetWorldPosition(), viewProjection_)) {
-			enemy->Draw();
+	if (!doorsOpen_) {
+		for (auto& tile : doorTiles_) {
+			blockModel_->Draw(tile, camera_, Color(Paint::Closed));
 		}
 	}
+	const Paint lamp = doorsOpen_ ? Paint::Open : rewardPending_ ? Paint::Lamp : Paint::Rock;
+	blockModel_->Draw(lampTransform_, camera_, Color(lamp));
+	const Paint player = invulnerable_ > 0 && (invulnerable_ / 4) % 2 ? Paint::Hurt : Paint::Player;
+	playerModel_->Draw(playerTransform_, camera_, Color(player));
 
-	if (deathParticles_) {
-		deathParticles_->Draw();
+	std::size_t i = 0;
+	for (const Enemy& enemy : enemies_) {
+		const bool hasClearShot = Length(Sub(player_, enemy.position)) <= 13.0f && !WallHit(enemy.position, player_, 0);
+		const bool charging = enemy.shooter && enemy.timer <= 24 && (room_ == 3 || hasClearShot);
+		const Paint color = charging ? Paint::Warning : enemy.shooter ? Paint::Shooter : Paint::Enemy;
+		enemyModel_->Draw(enemyTransforms_[i++], camera_, Color(color));
 	}
-
-modelBlock_->Draw(floorTransform_, camera_, &floorColor_);
-
-for (uint32_t z = 0; z < MapChipField::kNumBlockVertical; ++z) {
-for (uint32_t x = 0; x < MapChipField::kNumBlockHorizontal; ++x) {
-auto* block = worldTransformBlocks_[z][x];
-if (block) {
-if (mapChipField_->GetMapChipTypeByIndex(x, z) == MapChipType::kSlow) {
-modelBlock_->Draw(*block, camera_, &slowColor_);
-} else {
-modelBlock_->Draw(*block, camera_);
-}
-}
-}
-}
-
-	// 読み込み済みの敵モデルをアイテムの仮表示に使う。
-	for (ScoreItem& item : scoreItems_) {
-		modelEnemy_->Draw(item.transform, camera_, &scoreItemColor_);
+	for (i = 0; i < friendly_.size(); ++i) {
+		blockModel_->Draw(friendlyTransforms_[i], camera_, Color(Paint::Friendly));
 	}
-
-	if (laserFrames_ > 0) {
-		modelBlock_->Draw(laserTransform_, camera_, &attackColor_);
+	i = 0;
+	for (const Shot& shot : hostile_) {
+		Paint paint = Paint::Hostile;
+		switch (shot.kind) {
+		case ShotKind::Fan:
+			paint = Paint::Lamp;
+			break;
+		case ShotKind::Spiral:
+			paint = Paint::Shooter;
+			break;
+		case ShotKind::Burst:
+			paint = Paint::Sample;
+			break;
+		default:
+			break;
+		}
+		blockModel_->Draw(hostileTransforms_[i++], camera_, Color(paint));
 	}
-	if (shotFrames_ > 0) {
-		modelBlock_->Draw(shotTransform_, camera_, &attackColor_);
+	for (i = 0; i < samples_.size(); ++i) {
+		blockModel_->Draw(sampleTransforms_[i], camera_, Color(Paint::Sample));
 	}
-
-	if (pendingSpawnPosition_) {
-		modelDeathParticle_->Draw(spawnWarningTransform_, camera_, &spawnWarningColor_);
-	}
+	if (beamFrames_ > 0)
+		blockModel_->Draw(beamTransform_, camera_, Color(Paint::Friendly));
 }
 
-void GameScene::InitializeScoreItems(const KamataEngine::Vector3& playerStart) {
-	using namespace KamataEngine;
-
-	scoreItemColor_.Initialize();
-	scoreItemColor_.SetColor({1.0f, 0.72f, 0.14f, 1.0f});
-
-constexpr Vector2 offsets[] = {
-    {4.0f, 3.0f}, {-6.0f, 5.0f}, {8.0f, -6.0f},
-    {-10.0f, -7.0f}, {12.0f, 9.0f},
-};
-
-for (const auto& offset : offsets) {
-const Vector3 position{
-    playerStart.x + offset.x, playerStart.y, playerStart.z + offset.y,
-};
-if (!mapChipField_->IsFlowWalkable(position)) {
-continue;
-}
-
-ScoreItem& item = scoreItems_.emplace_back();
-item.transform.Initialize();
-item.transform.translation_ = position;
-item.transform.scale_ = {0.45f, 0.45f, 0.45f};
-item.transform.rotation_.z = std::numbers::pi_v<float> / 4.0f;
-UpdateWorldTransform(item.transform);
-}
-
-	scoreUiPosition_ = {
-	    static_cast<float>(WinApp::kWindowWidth) - 100.0f,
-	    36.0f,
+void GameScene::DrawDigit(int slot, int value, float x, float y) {
+	constexpr unsigned char masks[] = {63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
+	constexpr float layout[][4] = {
+	    {2,  0,  12, 2},
+        {14, 2,  2,  9},
+        {14, 13, 2,  9},
+        {2,  22, 12, 2},
+        {0,  13, 2,  9},
+        {0,  2,  2,  9},
+        {2,  11, 12, 2},
 	};
-
-	// どちらもプロジェクトにある画像を使用する。
-	scoreIconTexture_ = TextureManager::Load("enemy/enemy.png");
-	scoreDigitTexture_ = TextureManager::Load("white1x1.png");
-
-	RefreshScoreDigits();
-}
-
-void GameScene::UpdateScoreItems() {
-	using namespace KamataEngine;
-
-	constexpr float kDeltaTime = 1.0f / 60.0f;
-	constexpr float kAttractRange = 8.0f;
-	constexpr float kPickupRange = 1.0f;
-	constexpr float kAcceleration = 30.0f;
-
-	const Vector3& playerPosition = player_->GetWorldTransform().translation_;
-	std::uniform_real_distribution<float> launchAngle{0.6f, 1.45f};
-
-	for (auto item = scoreItems_.begin(); item != scoreItems_.end();) {
-		Vector3& position = item->transform.translation_;
-		const float dx = playerPosition.x - position.x;
-		const float dz = playerPosition.z - position.z;
-		float distance = std::hypot(dx, dz);
-
-		item->attracting = item->attracting || distance <= kAttractRange;
-
-		if (item->attracting && distance > kPickupRange) {
-			item->speed += kAcceleration * kDeltaTime;
-			const float step = (std::min)(distance, item->speed * kDeltaTime);
-			position.x += dx * (step / distance);
-			position.z += dz * (step / distance);
-			distance -= step;
-		}
-
-		if (distance > kPickupRange) {
-			item->transform.rotation_.y += 1.8f * kDeltaTime;
-			UpdateWorldTransform(item->transform);
-			++item;
+	for (int i = 0; i < 7; ++i) {
+		if ((masks[value] & (1u << i)) == 0)
 			continue;
-		}
-
-		const float w = CalculateClipW(position, viewProjection_);
-		const float width = static_cast<float>(WinApp::kWindowWidth);
-		const float height = static_cast<float>(WinApp::kWindowHeight);
-
-		// カメラ後方で取得した場合は画面中央から演出を始める。
-		Vector2 screenPosition{width * 0.5f, height * 0.5f};
-
-		if (w > 0.000001f) {
-			const Vector3 ndc = TransformToNdc(position, viewProjection_, w);
-			screenPosition.x = std::clamp((ndc.x + 1.0f) * 0.5f * width, 0.0f, width);
-			screenPosition.y = std::clamp((1.0f - ndc.y) * 0.5f * height, 0.0f, height);
-		}
-
-		ScoreFlight& flight = scoreFlights_.emplace_back();
-		flight.position = screenPosition;
-		flight.angle = launchAngle(randomEngine_);
-		flight.sprite.reset(Sprite::Create(scoreIconTexture_, {screenPosition.x - kScoreIconHalfSize, screenPosition.y - kScoreIconHalfSize}));
-		flight.sprite->SetSize({kScoreIconSize, kScoreIconSize});
-
-		item = scoreItems_.erase(item);
-	}
-}
-
-void GameScene::UpdateScoreFlights() {
-	constexpr float kDeltaTime = 1.0f / 60.0f;
-	constexpr float kTurnSpeed = 6.0f;
-	constexpr float kArriveRange = 12.0f;
-	constexpr int kItemScore = 100;
-
-	bool scoreChanged = false;
-
-	for (auto flight = scoreFlights_.begin(); flight != scoreFlights_.end();) {
-		const float dx = scoreUiPosition_.x - flight->position.x;
-		const float dy = scoreUiPosition_.y - flight->position.y;
-		const float distance = std::hypot(dx, dy);
-
-		if (distance <= kArriveRange) {
-			score_ += kItemScore;
-			scoreChanged = true;
-			flight = scoreFlights_.erase(flight);
-			continue;
-		}
-
-		const float targetAngle = std::atan2(dy, dx);
-		const float angleDifference = std::remainder(targetAngle - flight->angle, 2.0f * std::numbers::pi_v<float>);
-		const float maxTurn = kTurnSpeed * kDeltaTime;
-		flight->angle += std::clamp(angleDifference, -maxTurn, maxTurn);
-
-		flight->age += kDeltaTime;
-		const float speed = (std::min)(1100.0f, 220.0f + flight->age * 1000.0f);
-
-		// スコア表示の近くでは移動量を抑える。
-		const float step = (std::min)(speed * kDeltaTime, distance * 0.08f);
-		flight->position.x += std::cos(flight->angle) * step;
-		flight->position.y += std::sin(flight->angle) * step;
-		flight->sprite->SetPosition({
-		    flight->position.x - kScoreIconHalfSize,
-		    flight->position.y - kScoreIconHalfSize,
-		});
-
-		++flight;
-	}
-
-	if (scoreChanged) {
-		RefreshScoreDigits();
-	}
-}
-
-void GameScene::RefreshScoreDigits() {
-	using namespace KamataEngine;
-
-	struct Segment {
-		Vector2 offset;
-		Vector2 size;
-	};
-
-	// 上、右上、右下、下、左下、左上、中央の順。
-	constexpr Segment kSegments[] = {
-	    {{2.0f, 0.0f},   {12.0f, 2.0f}},
-        {{14.0f, 2.0f},  {2.0f, 9.0f} },
-        {{14.0f, 13.0f}, {2.0f, 9.0f} },
-        {{2.0f, 22.0f},  {12.0f, 2.0f}},
-	    {{0.0f, 13.0f},  {2.0f, 9.0f} },
-        {{0.0f, 2.0f},   {2.0f, 9.0f} },
-        {{2.0f, 11.0f},  {12.0f, 2.0f}},
-	};
-
-	constexpr unsigned int kDigitMasks[] = {
-	    0b0111111, // 0
-	    0b0000110, // 1
-	    0b1011011, // 2
-	    0b1001111, // 3
-	    0b1100110, // 4
-	    0b1101101, // 5
-	    0b1111101, // 6
-	    0b0000111, // 7
-	    0b1111111, // 8
-	    0b1101111, // 9
-	};
-
-	scoreDigits_.clear();
-
-	float x = scoreUiPosition_.x + 12.0f;
-	const float y = scoreUiPosition_.y - 12.0f;
-
-	for (char digit : std::to_string(score_)) {
-		const unsigned int mask = kDigitMasks[digit - '0'];
-
-		for (unsigned int index = 0; index < 7; ++index) {
-			if ((mask & (1u << index)) == 0) {
-				continue;
-			}
-
-			const Segment& segment = kSegments[index];
-			std::unique_ptr<Sprite> sprite{Sprite::Create(scoreDigitTexture_, {x + segment.offset.x, y + segment.offset.y})};
-			sprite->SetSize(segment.size);
-			scoreDigits_.push_back(std::move(sprite));
-		}
-
-		x += 20.0f;
+		auto& sprite = digits_[slot][i];
+		sprite->SetPosition({x + layout[i][0], y + layout[i][1]});
+		sprite->SetSize({layout[i][2], layout[i][3]});
+		sprite->SetColor(slot >= 5 && slot < 8 ? KamataEngine::Vector4{1, 0.4f, 0.45f, 1} : KamataEngine::Vector4{1, 0.84f, 0.40f, 1});
+		sprite->Draw();
 	}
 }
 
 void GameScene::DrawScoreUI() {
-	for (const auto& digitSegment : scoreDigits_) {
-		digitSegment->Draw();
+	const float right = Width() - 120.0f;
+	int remainingScore = score_;
+	for (int i = 4; i >= 0; --i) {
+		DrawDigit(i, remainingScore % 10, right + 20.0f * i, 22);
+		remainingScore /= 10;
 	}
+	DrawDigit(5, hp_, right, 54);
+	DrawDigit(6, maxHp_, right + 26, 54);
+	DrawDigit(8, room_, right, 86);
+	const int objective = room_ < 3 ? secondsLeft_ : enemies_.empty() ? 0 : enemies_.front().hp;
+	DrawDigit(9, objective / 10, Width() * 0.5f - 20.0f, 22);
+	DrawDigit(10, objective % 10, Width() * 0.5f, 22);
 
-	for (const ScoreFlight& flight : scoreFlights_) {
-		flight.sprite->Draw();
+	const Vec2 end{right - 8, 33};
+	std::size_t i = 0;
+	for (const Flight& flight : flights_) {
+		const float t = static_cast<float>(flight.age) / kFlightFrames;
+		Vec2 point = Add(Scale(flight.start, 1 - t), Scale(end, t));
+		point.y -= 84.0f * 4 * t * (1 - t);
+		flightSprites_[i]->SetPosition({point.x - 4, point.y - 4});
+		flightSprites_[i++]->Draw();
 	}
-}
-
-GameScene::~GameScene() {
-	for (auto& blockLine : worldTransformBlocks_) {
-		for (KamataEngine::WorldTransform* block : blockLine) {
-			delete block;
-		}
-	}
-
-	for (Enemy* enemy : enemies_) {
-		delete enemy;
-	}
-
-	delete deathParticles_;
-	delete mapChipField_;
-	delete skydome_;
-	delete modelSkydome_;
-	delete cameraController_;
-	delete debugCamera_;
-	delete modelEnemy_;
-	delete modelDeathParticle_;
-	delete player_;
-	delete model_;
-	delete modelBlock_;
-}
-
-void GameScene::UpdateWallAttack() {
-using namespace KamataEngine;
-
-auto* input = Input::GetInstance();
-const Vector3 start = player_->GetWorldPosition();
-const Vector3 facing = player_->GetFacing();
-
-if (laserFrames_ > 0) {
---laserFrames_;
-}
-
-if (input->TriggerKey(DIK_Z)) {
-constexpr float kRange = 30.0f;
-const Vector3 end{
-    start.x + facing.x * kRange, start.y, start.z + facing.z * kRange,
-};
-const float length = kRange * mapChipField_->RaycastBlocks(start, end).value_or(1.0f);
-laserFrames_ = 0;
-
-if (length > 0.001f) {
-laserTransform_.translation_ = {
-    start.x + facing.x * length * 0.5f,
-    start.y,
-    start.z + facing.z * length * 0.5f,
-};
-laserTransform_.rotation_.y = std::atan2(facing.x, facing.z);
-laserTransform_.scale_ = {0.06f, 0.06f, length};
-UpdateWorldTransform(laserTransform_);
-laserFrames_ = 8;
-}
-}
-
-if (shotFrames_ > 0) {
-auto& position = shotTransform_.translation_;
-const Vector3 next{position.x + shotVelocity_.x, position.y, position.z + shotVelocity_.z};
---shotFrames_;
-
-if (mapChipField_->RaycastBlocks(position, next)) {
-shotFrames_ = 0;
-} else {
-position = next;
-UpdateWorldTransform(shotTransform_);
-}
-}
-
-if (input->TriggerKey(DIK_X) && !mapChipField_->RaycastBlocks(start, start)) {
-shotVelocity_ = {facing.x * 1.5f, 0.0f, facing.z * 1.5f};
-shotTransform_.translation_ = start;
-shotTransform_.scale_ = {0.15f, 0.15f, 0.15f};
-UpdateWorldTransform(shotTransform_);
-shotFrames_ = 25;
-}
 }
