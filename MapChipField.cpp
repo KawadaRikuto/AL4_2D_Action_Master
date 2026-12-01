@@ -5,9 +5,12 @@
 #include <cassert>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
+#include <queue>
 #include <sstream>
+#include <utility>
 
 namespace {
 
@@ -15,11 +18,15 @@ std::map<std::string, MapChipType> mapChipTable = {
     {"0",  MapChipType::kBlank},
     {"1",  MapChipType::kBlock},
     {"B0", MapChipType::kBlock},
+    {"M0", MapChipType::kSlow },
+    {"W0", MapChipType::kSlow },
 };
 
 } // namespace
 
 void MapChipField::ResetMapChipData() {
+	flowNext_.clear();
+	flowGoal_ = -1;
 
 	// マップチップデータをリセット
 	mapChipData_.data.clear();
@@ -209,4 +216,149 @@ std::optional<float> MapChipField::RaycastBlocks(const KamataEngine::Vector3& st
 			}
 		}
 	}
+}
+
+int MapChipField::GetFlowIndex(const KamataEngine::Vector3& position) const {
+	const float x = std::floor(position.x / kBlockWidth + 0.5f) + kFlowPadding;
+	const float z = std::floor(position.z + 0.5f) + kFlowPadding;
+	if (!(x >= 0 && x < kFlowWidth && z >= 0 && z < kFlowDepth)) {
+		return -1;
+	}
+	return static_cast<int>(z) * kFlowWidth + static_cast<int>(x);
+}
+
+int MapChipField::GetFlowCost(int index) const {
+	if (index < 0 || index >= kFlowWidth * kFlowDepth) {
+		return 0;
+	}
+
+	const int x = index % kFlowWidth - kFlowPadding;
+	const int z = index / kFlowWidth - kFlowPadding;
+	if (z != 0 || x < 0 || flowRow_ < 0 || static_cast<std::size_t>(flowRow_) >= mapChipData_.data.size()) {
+		return 1;
+	}
+
+	const auto& row = mapChipData_.data[flowRow_];
+	if (static_cast<std::size_t>(x) >= row.size()) {
+		return 1;
+	}
+	switch (row[x]) {
+	case MapChipType::kBlock:
+		return 0;
+	case MapChipType::kSlow:
+		return 3;
+	default:
+		return 1;
+	}
+}
+
+bool MapChipField::IsFlowWalkable(const KamataEngine::Vector3& position) const { return GetFlowCost(GetFlowIndex(position)) > 0; }
+
+void MapChipField::UpdateFlowField(const KamataEngine::Vector3& target, float height) {
+	// 横スクロール用CSVから、敵の高さと重なる1行をXZ上の障害物にする。
+	const int row = static_cast<int>(kNumBlockVertical) - 1 - static_cast<int>(std::floor(height / kBlockHeight + 0.5f));
+	const bool sameHeight = !flowNext_.empty() && flowHeight_ == height;
+	flowHeight_ = height;
+	flowRow_ = row;
+	int goal = GetFlowIndex(target);
+
+	// ジャンプなどで壁の真上に来た場合は、隣の通路を目標にする。
+	if (goal >= 0 && GetFlowCost(goal) == 0) {
+		const int adjacent = goal + kFlowWidth;
+		goal = GetFlowCost(adjacent) > 0 ? adjacent : -1;
+	}
+	if (sameHeight && goal == flowGoal_) {
+		return;
+	}
+
+	flowGoal_ = goal;
+	flowNext_.assign(kFlowWidth * kFlowDepth, -1);
+	if (goal < 0) {
+		return;
+	}
+
+	constexpr int infinite = kFlowWidth * kFlowDepth * 3 + 1;
+	std::vector<int> distance(flowNext_.size(), infinite);
+	using Node = std::pair<int, int>; // 累積コスト、セル番号
+	std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+	distance[goal] = 0;
+	flowNext_[goal] = goal;
+	open.emplace(0, goal);
+
+	// 通常マスだけならBFSと同じ最短歩数。泥や水場は通過コスト3。
+	constexpr int offsets[4][2] = {
+	    {1,  0 },
+        {-1, 0 },
+        {0,  1 },
+        {0,  -1}
+    };
+	while (!open.empty()) {
+		const auto [cost, current] = open.top();
+		open.pop();
+		if (cost != distance[current]) {
+			continue;
+		}
+
+		const int x = current % kFlowWidth;
+		const int z = current / kFlowWidth;
+		// 逆向き探索なので、敵が隣セルから current に入るコストを足す。
+		const int newCost = cost + GetFlowCost(current);
+		for (const auto& offset : offsets) {
+			const int nx = x + offset[0];
+			const int nz = z + offset[1];
+			if (nx < 0 || nx >= kFlowWidth || nz < 0 || nz >= kFlowDepth) {
+				continue;
+			}
+
+			const int neighbor = nz * kFlowWidth + nx;
+			if (GetFlowCost(neighbor) > 0 && newCost < distance[neighbor]) {
+				distance[neighbor] = newCost;
+				flowNext_[neighbor] = current;
+				open.emplace(newCost, neighbor);
+			}
+		}
+	}
+
+	// 最適経路上の直角2ステップは、角の両側が通常床なら斜めに短縮する。
+	const auto cardinalNext = flowNext_;
+	for (int cell = 0; cell < kFlowWidth * kFlowDepth; ++cell) {
+		const int first = cardinalNext[cell];
+		if (first < 0 || first == cell) {
+			continue;
+		}
+		const int second = cardinalNext[first];
+		if (second < 0 || second % kFlowWidth == cell % kFlowWidth || second / kFlowWidth == cell / kFlowWidth) {
+			continue;
+		}
+
+		const int alternate = cell + second - first;
+		if (GetFlowCost(first) == 1 && GetFlowCost(alternate) == 1 && GetFlowCost(second) == 1) {
+			flowNext_[cell] = second;
+		}
+	}
+}
+
+std::optional<KamataEngine::Vector3> MapChipField::GetFlowWaypoint(const KamataEngine::Vector3& position, const KamataEngine::Vector3& target) const {
+	const int cell = GetFlowIndex(position);
+	if (cell < 0 || flowNext_.empty() || flowNext_[cell] < 0) {
+		return std::nullopt;
+	}
+
+	const auto center = [&](int index) {
+		return KamataEngine::Vector3{
+		    (index % kFlowWidth - kFlowPadding) * kBlockWidth,
+		    position.y,
+		    static_cast<float>(index / kFlowWidth - kFlowPadding),
+		};
+	};
+	if (cell == flowGoal_) {
+		return GetFlowIndex(target) == flowGoal_ ? KamataEngine::Vector3{target.x, position.y, target.z} : center(cell);
+	}
+
+	// セルの中央から曲がることで、壁の角をかすめないようにする。
+	const auto currentCenter = center(cell);
+	if (std::hypot(position.x - currentCenter.x, position.z - currentCenter.z) > 0.001f) {
+		return currentCenter;
+	}
+	return center(flowNext_[cell]);
 }

@@ -2,6 +2,7 @@
 
 #include "AABB.h"
 #include "KamataEngine.h"
+#include <optional>
 
 class Player;
 class MapChipField;
@@ -37,6 +38,7 @@ private:
 	const Player* target_ = nullptr;
 	DetectionMode detectionMode_ = DetectionMode::kRadius;
 	bool isChasing_ = false;
+	std::optional<KamataEngine::Vector3> flowWaypoint_;
 
 	static constexpr float kWalkSpeed = 0.05f;
 	static constexpr float kDetectRange = 15.0f;

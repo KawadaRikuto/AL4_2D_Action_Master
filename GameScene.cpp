@@ -156,6 +156,7 @@ void GameScene::Initialize() {
 	player_->SetMapChipField(mapChipField_);
 
 	enemySpawnY_ = mapChipField_->GetMapChipPositionByIndex(10, 18).y;
+	mapChipField_->UpdateFlowField(playerPosition, enemySpawnY_);
 
 	SpawnEnemy({playerPosition.x + 13.0f, enemySpawnY_, playerPosition.z + 8.0f}, Enemy::DetectionMode::kRadius);
 	SpawnEnemy({playerPosition.x - 5.0f, enemySpawnY_, playerPosition.z + 2.0f}, Enemy::DetectionMode::kFieldOfView);
@@ -190,6 +191,10 @@ void GameScene::Initialize() {
 }
 
 void GameScene::SpawnEnemy(const KamataEngine::Vector3& position, Enemy::DetectionMode detectionMode) {
+	if (!mapChipField_->IsFlowWalkable(position)) {
+		return;
+	}
+
 	Enemy* enemy = new Enemy();
 	enemy->Initialize(modelEnemy_, &camera_, position);
 	enemy->SetTarget(player_, detectionMode);
@@ -217,6 +222,10 @@ std::optional<KamataEngine::Vector3> GameScene::FindSpawnPosition(const KamataEn
 		    enemySpawnY_,
 		    playerPosition.z + std::sin(angle) * radius,
 		};
+
+		if (!mapChipField_->IsFlowWalkable(candidate)) {
+			continue;
+		}
 
 		if (IsInsideScreen(candidate, viewProjection, screenLimit) != spawnInsideScreen) {
 			continue;
@@ -300,7 +309,7 @@ void GameScene::GenerateBlocks() {
 
 	for (uint32_t y = 0; y < MapChipField::kNumBlockVertical; ++y) {
 		for (uint32_t x = 0; x < MapChipField::kNumBlockHorizontal; ++x) {
-			if (mapChipField_->GetMapChipTypeByIndex(x, y) == MapChipType::kBlank) {
+			if (mapChipField_->GetMapChipTypeByIndex(x, y) != MapChipType::kBlock) {
 				continue;
 			}
 
@@ -321,6 +330,7 @@ void GameScene::Update() {
 
 	if (player_) {
 		player_->Update();
+		mapChipField_->UpdateFlowField(player_->GetWorldTransform().translation_, enemySpawnY_);
 	}
 
 	for (Enemy* enemy : enemies_) {

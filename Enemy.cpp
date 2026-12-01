@@ -29,6 +29,7 @@ void Enemy::Initialize(KamataEngine::Model* model, KamataEngine::Camera* camera,
 	target_ = nullptr;
 	detectionMode_ = DetectionMode::kRadius;
 	isChasing_ = false;
+	flowWaypoint_.reset();
 	walkTimer_ = 0.0f;
 
 	UpdateWorldTransform(worldTransform_);
@@ -38,6 +39,7 @@ void Enemy::SetTarget(const Player* target, DetectionMode detectionMode) {
 	target_ = target;
 	detectionMode_ = detectionMode;
 	isChasing_ = false;
+	flowWaypoint_.reset();
 }
 
 bool Enemy::CanDetectPlayer(const KamataEngine::Vector2& difference, float distance) const {
@@ -79,18 +81,35 @@ void Enemy::Update() {
 		};
 		const float distance = std::sqrt(difference.x * difference.x + difference.y * difference.y);
 
-		const bool canTrack = isChasing_ || CanDetectPlayer(difference, distance);
-		isChasing_ = canTrack && (!mapChipField_ || !mapChipField_->RaycastBlocks(enemyPosition, playerPosition));
+		// 索敵に成功した敵は、視線が切れても共有フィールドで回り込む。
+		if (!isChasing_ && CanDetectPlayer(difference, distance)) {
+			isChasing_ = detectionMode_ == DetectionMode::kAlwaysChase || !mapChipField_ || !mapChipField_->RaycastBlocks(enemyPosition, playerPosition);
+		}
 
-		// 同じ位置では正規化を避け、1フレームで目標を通り越さない。
-		if (isChasing_ && distance > kMinDirectionDistance) {
-			const float moveDistance = distance < kWalkSpeed ? distance : kWalkSpeed;
+		if (isChasing_) {
+			if (!flowWaypoint_) {
+				flowWaypoint_ = mapChipField_ ? mapChipField_->GetFlowWaypoint(enemyPosition, playerPosition) : std::optional<KamataEngine::Vector3>{playerPosition};
+			}
 
-			enemyPosition.x += (difference.x / distance) * moveDistance;
-			enemyPosition.z += (difference.y / distance) * moveDistance;
+			if (flowWaypoint_) {
+				const float dx = flowWaypoint_->x - enemyPosition.x;
+				const float dz = flowWaypoint_->z - enemyPosition.z;
+				const float remaining = std::hypot(dx, dz);
 
-			worldTransform_.rotation_.y = std::atan2(difference.x, difference.y);
-			isWalking = true;
+				if (remaining <= kWalkSpeed) {
+					enemyPosition.x = flowWaypoint_->x;
+					enemyPosition.z = flowWaypoint_->z;
+					flowWaypoint_.reset();
+				} else {
+					enemyPosition.x += dx / remaining * kWalkSpeed;
+					enemyPosition.z += dz / remaining * kWalkSpeed;
+				}
+
+				if (remaining > kMinDirectionDistance) {
+					worldTransform_.rotation_.y = std::atan2(dx, dz);
+					isWalking = true;
+				}
+			}
 		}
 	}
 
