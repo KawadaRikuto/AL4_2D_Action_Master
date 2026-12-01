@@ -1,11 +1,42 @@
 #include "GameScene.h"
 
 #include <cmath>
+#include <numbers>
 
 namespace {
 
-bool IsCollision(const AABB& aabb1, const AABB& aabb2) {
-	return aabb1.min.x <= aabb2.max.x && aabb1.max.x >= aabb2.min.x && aabb1.min.y <= aabb2.max.y && aabb1.max.y >= aabb2.min.y && aabb1.min.z <= aabb2.max.z && aabb1.max.z >= aabb2.min.z;
+constexpr float kMinSpawnDistance = 4.0f;
+constexpr float kMinEnemySpacing = 1.2f;
+
+bool IsCollision(const AABB& a, const AABB& b) { return a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y && a.min.z <= b.max.z && a.max.z >= b.min.z; }
+
+float DistanceSquaredXZ(const KamataEngine::Vector3& a, const KamataEngine::Vector3& b) {
+	const float dx = a.x - b.x;
+	const float dz = a.z - b.z;
+	return dx * dx + dz * dz;
+}
+
+KamataEngine::Vector3 TransformToNdc(const KamataEngine::Vector3& position, const KamataEngine::Matrix4x4& viewProjection, float w) {
+	const auto& m = viewProjection.m;
+
+	return {
+	    (position.x * m[0][0] + position.y * m[1][0] + position.z * m[2][0] + m[3][0]) / w,
+	    (position.x * m[0][1] + position.y * m[1][1] + position.z * m[2][1] + m[3][1]) / w,
+	    (position.x * m[0][2] + position.y * m[1][2] + position.z * m[2][2] + m[3][2]) / w,
+	};
+}
+
+bool IsInsideScreen(const KamataEngine::Vector3& position, const KamataEngine::Matrix4x4& viewProjection, float screenLimit = 1.0f) {
+	const auto& m = viewProjection.m;
+	const float w = position.x * m[0][3] + position.y * m[1][3] + position.z * m[2][3] + m[3][3];
+
+	if (w <= 0.000001f) {
+		return false;
+	}
+
+	const KamataEngine::Vector3 ndc = TransformToNdc(position, viewProjection, w);
+
+	return ndc.x >= -screenLimit && ndc.x <= screenLimit && ndc.y >= -screenLimit && ndc.y <= screenLimit && ndc.z >= 0.0f && ndc.z <= 1.0f;
 }
 
 } // namespace
@@ -26,77 +57,66 @@ KamataEngine::Matrix4x4 Multiply(const KamataEngine::Matrix4x4& m1, const Kamata
 
 KamataEngine::Matrix4x4 MakeScaleMatrix(const KamataEngine::Vector3& scale) {
 	KamataEngine::Matrix4x4 result{};
-
 	result.m[0][0] = scale.x;
 	result.m[1][1] = scale.y;
 	result.m[2][2] = scale.z;
 	result.m[3][3] = 1.0f;
-
 	return result;
 }
 
 KamataEngine::Matrix4x4 MakeRotateXMatrix(float radian) {
 	KamataEngine::Matrix4x4 result{};
-
 	result.m[0][0] = 1.0f;
 	result.m[1][1] = std::cos(radian);
 	result.m[1][2] = std::sin(radian);
 	result.m[2][1] = -std::sin(radian);
 	result.m[2][2] = std::cos(radian);
 	result.m[3][3] = 1.0f;
-
 	return result;
 }
 
 KamataEngine::Matrix4x4 MakeRotateYMatrix(float radian) {
 	KamataEngine::Matrix4x4 result{};
-
 	result.m[0][0] = std::cos(radian);
 	result.m[0][2] = -std::sin(radian);
 	result.m[1][1] = 1.0f;
 	result.m[2][0] = std::sin(radian);
 	result.m[2][2] = std::cos(radian);
 	result.m[3][3] = 1.0f;
-
 	return result;
 }
 
 KamataEngine::Matrix4x4 MakeRotateZMatrix(float radian) {
 	KamataEngine::Matrix4x4 result{};
-
 	result.m[0][0] = std::cos(radian);
 	result.m[0][1] = std::sin(radian);
 	result.m[1][0] = -std::sin(radian);
 	result.m[1][1] = std::cos(radian);
 	result.m[2][2] = 1.0f;
 	result.m[3][3] = 1.0f;
-
 	return result;
 }
 
-KamataEngine::Matrix4x4 MakeTranslateMatrix(const KamataEngine::Vector3& translate) {
+KamataEngine::Matrix4x4 MakeTranslateMatrix(const KamataEngine::Vector3& translation) {
 	KamataEngine::Matrix4x4 result{};
-
 	result.m[0][0] = 1.0f;
 	result.m[1][1] = 1.0f;
 	result.m[2][2] = 1.0f;
-	result.m[3][0] = translate.x;
-	result.m[3][1] = translate.y;
-	result.m[3][2] = translate.z;
+	result.m[3][0] = translation.x;
+	result.m[3][1] = translation.y;
+	result.m[3][2] = translation.z;
 	result.m[3][3] = 1.0f;
-
 	return result;
 }
 
 KamataEngine::Matrix4x4 MakeAffineMatrix(const KamataEngine::Vector3& scale, const KamataEngine::Vector3& rotation, const KamataEngine::Vector3& translation) {
-	KamataEngine::Matrix4x4 scaleMatrix = MakeScaleMatrix(scale);
-	KamataEngine::Matrix4x4 rotateXMatrix = MakeRotateXMatrix(rotation.x);
-	KamataEngine::Matrix4x4 rotateYMatrix = MakeRotateYMatrix(rotation.y);
-	KamataEngine::Matrix4x4 rotateZMatrix = MakeRotateZMatrix(rotation.z);
-	KamataEngine::Matrix4x4 translateMatrix = MakeTranslateMatrix(translation);
-	KamataEngine::Matrix4x4 rotateMatrix = Multiply(rotateXMatrix, Multiply(rotateYMatrix, rotateZMatrix));
+	const KamataEngine::Matrix4x4 scaleMatrix = MakeScaleMatrix(scale);
+	const KamataEngine::Matrix4x4 rotateX = MakeRotateXMatrix(rotation.x);
+	const KamataEngine::Matrix4x4 rotateY = MakeRotateYMatrix(rotation.y);
+	const KamataEngine::Matrix4x4 rotateZ = MakeRotateZMatrix(rotation.z);
+	const KamataEngine::Matrix4x4 rotate = Multiply(rotateX, Multiply(rotateY, rotateZ));
 
-	return Multiply(Multiply(scaleMatrix, rotateMatrix), translateMatrix);
+	return Multiply(Multiply(scaleMatrix, rotate), MakeTranslateMatrix(translation));
 }
 
 void UpdateWorldTransform(KamataEngine::WorldTransform& worldTransform) {
@@ -126,37 +146,19 @@ void GameScene::Initialize() {
 	player_->Initialize(model_, &camera_, playerPosition);
 	player_->SetMapChipField(mapChipField_);
 
-	struct EnemySpawn {
-		float offsetX;
-		float offsetZ;
-		Enemy::DetectionMode detectionMode;
-	};
+	// プレイヤーがジャンプしても、敵は既存の出現高さに配置する。
+	enemySpawnY_ = mapChipField_->GetMapChipPositionByIndex(10, 18).y;
 
-	constexpr EnemySpawn kEnemySpawns[] = {
-	    {13.0f, 8.0f,  Enemy::DetectionMode::kRadius     },
-	    {-5.0f, 2.0f,  Enemy::DetectionMode::kFieldOfView},
-	    {2.0f,  -7.0f, Enemy::DetectionMode::kAlwaysChase},
-	};
+	SpawnEnemy({playerPosition.x + 13.0f, enemySpawnY_, playerPosition.z + 8.0f}, Enemy::DetectionMode::kRadius);
+	SpawnEnemy({playerPosition.x - 5.0f, enemySpawnY_, playerPosition.z + 2.0f}, Enemy::DetectionMode::kFieldOfView);
+	SpawnEnemy({playerPosition.x + 2.0f, enemySpawnY_, playerPosition.z - 7.0f}, Enemy::DetectionMode::kAlwaysChase);
 
-	// 従来の敵の出現高さを基準に、XZ平面で位置をずらす。
-	const float enemyY = mapChipField_->GetMapChipPositionByIndex(10, 18).y;
-
-	for (const EnemySpawn& spawn : kEnemySpawns) {
-		const KamataEngine::Vector3 enemyPosition = {
-		    playerPosition.x + spawn.offsetX,
-		    enemyY,
-		    playerPosition.z + spawn.offsetZ,
-		};
-
-		Enemy* newEnemy = new Enemy();
-		newEnemy->Initialize(modelEnemy_, &camera_, enemyPosition);
-		newEnemy->SetTarget(player_, spawn.detectionMode);
-		enemies_.push_back(newEnemy);
-	}
-
-	// 既存のデスパーティクルの仮生成
 	deathParticles_ = new DeathParticles();
 	deathParticles_->Initialize(modelDeathParticle_, &camera_, playerPosition);
+
+	spawnWarningTransform_.Initialize();
+	spawnWarningColor_.Initialize();
+	spawnWarningColor_.SetColor({0.2f, 0.85f, 1.0f, 1.0f});
 
 	cameraController_ = new CameraController();
 	cameraController_->Initialize();
@@ -166,6 +168,7 @@ void GameScene::Initialize() {
 	camera_.matView = cameraController_->GetCamera().matView;
 	camera_.matProjection = cameraController_->GetCamera().matProjection;
 	camera_.TransferMatrix();
+	viewProjection_ = Multiply(camera_.matView, camera_.matProjection);
 
 	skydome_ = new Skydome();
 	skydome_->Initialize(modelSkydome_, &camera_);
@@ -173,11 +176,113 @@ void GameScene::Initialize() {
 	GenerateBlocks();
 }
 
+void GameScene::SpawnEnemy(const KamataEngine::Vector3& position, Enemy::DetectionMode detectionMode) {
+	Enemy* enemy = new Enemy();
+	enemy->Initialize(modelEnemy_, &camera_, position);
+	enemy->SetTarget(player_, detectionMode);
+	enemies_.push_back(enemy);
+}
+
+std::optional<KamataEngine::Vector3> GameScene::FindSpawnPosition(const KamataEngine::Vector3& playerPosition, const KamataEngine::Matrix4x4& viewProjection, bool spawnInsideScreen) {
+	constexpr int kMaxAttempts = 32;
+	constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
+
+	std::uniform_real_distribution<float> angleDistribution{0.0f, kTwoPi};
+	std::uniform_real_distribution<float> radiusDistribution{
+	    spawnInsideScreen ? kMinSpawnDistance : 20.0f,
+	    spawnInsideScreen ? 9.0f : 40.0f,
+	};
+
+	// 画面内は端から少し離し、画面外は端を少し越えた候補を使う。
+	const float screenLimit = spawnInsideScreen ? 0.9f : 1.1f;
+
+	for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+		const float angle = angleDistribution(randomEngine_);
+		const float radius = radiusDistribution(randomEngine_);
+		const KamataEngine::Vector3 candidate = {
+		    playerPosition.x + std::cos(angle) * radius,
+		    enemySpawnY_,
+		    playerPosition.z + std::sin(angle) * radius,
+		};
+
+		if (IsInsideScreen(candidate, viewProjection, screenLimit) != spawnInsideScreen) {
+			continue;
+		}
+
+		bool tooCloseToEnemy = false;
+		for (Enemy* enemy : enemies_) {
+			if (enemy && DistanceSquaredXZ(candidate, enemy->GetWorldPosition()) < kMinEnemySpacing * kMinEnemySpacing) {
+				tooCloseToEnemy = true;
+				break;
+			}
+		}
+
+		if (!tooCloseToEnemy) {
+			return candidate;
+		}
+	}
+
+	return std::nullopt;
+}
+
+void GameScene::UpdateEnemySpawning(const KamataEngine::Matrix4x4& viewProjection) {
+	const KamataEngine::Vector3& playerPosition = player_->GetWorldTransform().translation_;
+
+	if (pendingSpawnPosition_) {
+		--spawnWarningFrames_;
+
+		if (spawnWarningFrames_ == 0) {
+			const KamataEngine::Vector3 position = *pendingSpawnPosition_;
+			pendingSpawnPosition_.reset();
+
+			// 予兆中にプレイヤーが近づいたときは今回の出現を見送る。
+			if (enemies_.size() < kMaxEnemies && DistanceSquaredXZ(position, playerPosition) >= kMinSpawnDistance * kMinSpawnDistance) {
+				SpawnEnemy(position, Enemy::DetectionMode::kAlwaysChase);
+			}
+		} else {
+			const float progress = 1.0f - static_cast<float>(spawnWarningFrames_) / static_cast<float>(kSpawnWarningFrames);
+			const float pulse = 0.9f + 0.3f * std::sin(progress * 6.0f * std::numbers::pi_v<float>);
+
+			spawnWarningTransform_.scale_ = {pulse, 0.12f, pulse};
+			UpdateWorldTransform(spawnWarningTransform_);
+		}
+	}
+
+	if (enemies_.size() >= kMaxEnemies) {
+		return;
+	}
+
+	if (--spawnIntervalFrames_ > 0) {
+		return;
+	}
+
+	spawnIntervalFrames_ = kSpawnIntervalFrames;
+	const bool spawnInsideScreen = spawnInsideNext_;
+	spawnInsideNext_ = !spawnInsideNext_;
+
+	const auto position = FindSpawnPosition(playerPosition, viewProjection, spawnInsideScreen);
+
+	if (!position) {
+		return;
+	}
+
+	if (spawnInsideScreen) {
+		pendingSpawnPosition_ = *position;
+		spawnWarningFrames_ = kSpawnWarningFrames;
+
+		spawnWarningTransform_.translation_ = *position;
+		spawnWarningTransform_.scale_ = {0.9f, 0.12f, 0.9f};
+		UpdateWorldTransform(spawnWarningTransform_);
+	} else {
+		SpawnEnemy(*position, Enemy::DetectionMode::kAlwaysChase);
+	}
+}
+
 void GameScene::GenerateBlocks() {
 	worldTransformBlocks_.resize(MapChipField::kNumBlockVertical);
 
-	for (uint32_t i = 0; i < MapChipField::kNumBlockVertical; ++i) {
-		worldTransformBlocks_[i].resize(MapChipField::kNumBlockHorizontal);
+	for (auto& blockLine : worldTransformBlocks_) {
+		blockLine.resize(MapChipField::kNumBlockHorizontal);
 	}
 
 	for (uint32_t i = 0; i < MapChipField::kNumBlockVertical; ++i) {
@@ -186,11 +291,10 @@ void GameScene::GenerateBlocks() {
 				continue;
 			}
 
-			worldTransformBlocks_[i][j] = new KamataEngine::WorldTransform();
-			worldTransformBlocks_[i][j]->Initialize();
-
-			KamataEngine::Vector3 blockPosition = mapChipField_->GetMapChipPositionByIndex(j, i);
-			worldTransformBlocks_[i][j]->translation_ = blockPosition;
+			auto*& block = worldTransformBlocks_[i][j];
+			block = new KamataEngine::WorldTransform();
+			block->Initialize();
+			block->translation_ = mapChipField_->GetMapChipPositionByIndex(j, i);
 		}
 	}
 }
@@ -220,17 +324,14 @@ void GameScene::Update() {
 		skydome_->Update();
 	}
 
-	for (std::vector<KamataEngine::WorldTransform*>& worldTransformBlockLine : worldTransformBlocks_) {
-		for (KamataEngine::WorldTransform* worldTransformBlock : worldTransformBlockLine) {
-			if (!worldTransformBlock) {
-				continue;
+	for (auto& blockLine : worldTransformBlocks_) {
+		for (KamataEngine::WorldTransform* block : blockLine) {
+			if (block) {
+				UpdateWorldTransform(*block);
 			}
-
-			UpdateWorldTransform(*worldTransformBlock);
 		}
 	}
 
-	// デバッグ表示中も通常カメラの追従位置を更新する。
 	cameraController_->Update();
 
 	if (isDebugCameraActive_) {
@@ -244,6 +345,10 @@ void GameScene::Update() {
 
 	camera_.TransferMatrix();
 
+	// 出現候補と敵描画の両方に、今フレームのカメラ行列を使う。
+	viewProjection_ = Multiply(camera_.matView, camera_.matProjection);
+	UpdateEnemySpawning(viewProjection_);
+
 	CheckAllCollisions();
 }
 
@@ -251,11 +356,7 @@ void GameScene::CheckAllCollisions() {
 	const AABB playerAabb = player_->GetAABB();
 
 	for (Enemy* enemy : enemies_) {
-		if (!enemy) {
-			continue;
-		}
-
-		if (IsCollision(playerAabb, enemy->GetAABB())) {
+		if (enemy && IsCollision(playerAabb, enemy->GetAABB())) {
 			player_->OnCollision(enemy);
 			enemy->OnCollision(player_);
 		}
@@ -272,7 +373,7 @@ void GameScene::Draw() {
 	}
 
 	for (Enemy* enemy : enemies_) {
-		if (enemy) {
+		if (enemy && IsInsideScreen(enemy->GetWorldPosition(), viewProjection_)) {
 			enemy->Draw();
 		}
 	}
@@ -281,31 +382,29 @@ void GameScene::Draw() {
 		deathParticles_->Draw();
 	}
 
-	for (std::vector<KamataEngine::WorldTransform*>& worldTransformBlockLine : worldTransformBlocks_) {
-		for (KamataEngine::WorldTransform* worldTransformBlock : worldTransformBlockLine) {
-			if (!worldTransformBlock) {
-				continue;
+	for (auto& blockLine : worldTransformBlocks_) {
+		for (KamataEngine::WorldTransform* block : blockLine) {
+			if (block) {
+				modelBlock_->Draw(*block, camera_);
 			}
-
-			modelBlock_->Draw(*worldTransformBlock, camera_);
 		}
+	}
+
+	if (pendingSpawnPosition_) {
+		modelDeathParticle_->Draw(spawnWarningTransform_, camera_, &spawnWarningColor_);
 	}
 }
 
 GameScene::~GameScene() {
-	for (std::vector<KamataEngine::WorldTransform*>& worldTransformBlockLine : worldTransformBlocks_) {
-		for (KamataEngine::WorldTransform* worldTransformBlock : worldTransformBlockLine) {
-			delete worldTransformBlock;
+	for (auto& blockLine : worldTransformBlocks_) {
+		for (KamataEngine::WorldTransform* block : blockLine) {
+			delete block;
 		}
 	}
-
-	worldTransformBlocks_.clear();
 
 	for (Enemy* enemy : enemies_) {
 		delete enemy;
 	}
-
-	enemies_.clear();
 
 	delete deathParticles_;
 	delete mapChipField_;

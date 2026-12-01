@@ -11,12 +11,13 @@
 
 #include <3d/DebugCamera.h>
 
+#include <cstddef>
 #include <list>
+#include <optional>
+#include <random>
 #include <vector>
 
-// ゲームシーン
 class GameScene {
-
 public:
 	~GameScene();
 
@@ -25,59 +26,47 @@ public:
 	void Draw();
 
 private:
-	/// <summary>
-	/// ブロックの生成
-	/// </summary>
 	void GenerateBlocks();
-
-	/// <summary>
-	/// 全ての当たり判定を行う
-	/// </summary>
 	void CheckAllCollisions();
 
-private:
-	// 自キャラ用3Dモデルデータ
+	void UpdateEnemySpawning(const KamataEngine::Matrix4x4& viewProjection);
+
+	std::optional<KamataEngine::Vector3> FindSpawnPosition(const KamataEngine::Vector3& playerPosition, const KamataEngine::Matrix4x4& viewProjection, bool spawnInsideScreen);
+
+	void SpawnEnemy(const KamataEngine::Vector3& position, Enemy::DetectionMode detectionMode);
+
 	KamataEngine::Model* model_ = nullptr;
-
-	// ブロック用3Dモデルデータ
 	KamataEngine::Model* modelBlock_ = nullptr;
-
-	// 天球用3Dモデルデータ
 	KamataEngine::Model* modelSkydome_ = nullptr;
-
-	// 敵用3Dモデルデータ
 	KamataEngine::Model* modelEnemy_ = nullptr;
-
-	// デスパーティクル用3Dモデルデータ
 	KamataEngine::Model* modelDeathParticle_ = nullptr;
 
-	// カメラ
 	KamataEngine::Camera camera_;
-
-	// カメラコントローラ
 	CameraController* cameraController_ = nullptr;
 
-	// デバッグカメラ有効
 	bool isDebugCameraActive_ = false;
-
-	// デバッグカメラ
 	KamataEngine::DebugCamera* debugCamera_ = nullptr;
 
-	// 自キャラ
 	Player* player_ = nullptr;
-
-	// 敵
 	std::list<Enemy*> enemies_;
 
-	// デスパーティクル
 	DeathParticles* deathParticles_ = nullptr;
-
-	// 天球
 	Skydome* skydome_ = nullptr;
-
-	// マップチップフィールド
 	MapChipField* mapChipField_ = nullptr;
-
-	// ブロック用ワールドトランスフォーム
 	std::vector<std::vector<KamataEngine::WorldTransform*>> worldTransformBlocks_;
+
+	static constexpr int kSpawnIntervalFrames = 120;
+	static constexpr int kSpawnWarningFrames = 45;
+	static constexpr std::size_t kMaxEnemies = 24;
+
+	std::mt19937 randomEngine_{std::random_device{}()};
+	int spawnIntervalFrames_ = kSpawnIntervalFrames;
+	int spawnWarningFrames_ = 0;
+	bool spawnInsideNext_ = true;
+	float enemySpawnY_ = 0.0f;
+
+	std::optional<KamataEngine::Vector3> pendingSpawnPosition_;
+	KamataEngine::WorldTransform spawnWarningTransform_;
+	KamataEngine::ObjectColor spawnWarningColor_;
+	KamataEngine::Matrix4x4 viewProjection_{};
 };
