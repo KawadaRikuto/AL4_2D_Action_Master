@@ -21,6 +21,9 @@ V2 Unit(V2 v) {
 float Width() { return static_cast<float>(KamataEngine::WinApp::kWindowWidth); }
 float Height() { return static_cast<float>(KamataEngine::WinApp::kWindowHeight); }
 constexpr float kShotY = 0.1f;
+constexpr float kBossBulletScale = 1.0f;
+constexpr float kBossBulletRadius = 0.30f;
+constexpr int kShakeDuration = 13;
 constexpr float kPlayerScale = 1.20f;
 constexpr float kPlayerRadius = 0.54f;
 constexpr float kEnemyMoveRadius = 0.52f;
@@ -76,6 +79,7 @@ void GameScene::Initialize() {
 	playerModel_.reset(Model::CreateFromOBJ("player", true));
 	enemyModel_.reset(Model::CreateFromOBJ("enemy", true));
 	blockModel_.reset(Model::CreateFromOBJ("block", true));
+	groundModel_.reset(Model::CreateFromOBJ("ground", false));
 	expCrystalModel_.reset(Model::CreateFromOBJ("expCrystal", false));
 	playerBulletModel_.reset(Model::CreateFromOBJ("playerBullet", false));
 	enemyBulletModel_.reset(Model::CreateFromOBJ("enemyBullet", false));
@@ -101,7 +105,9 @@ void GameScene::Initialize() {
 			}
 		}
 	}
-	camera_.translation_ = {0, cameraDistance * down, -cameraDistance * forward};
+	baseCameraPosition_ = {0, cameraDistance * down, -cameraDistance * forward};
+	baseCameraDistance_ = cameraDistance;
+	camera_.translation_ = baseCameraPosition_;
 	camera_.UpdateMatrix();
 
 	for (auto* transform : {&playerTransform_, &lampTransform_, &beamTransform_}) {
@@ -146,15 +152,29 @@ void GameScene::Initialize() {
 			slot[value]->SetSize({30.0f, 30.0f});
 		}
 	}
-	// 1枚のモデルを引き伸ばさず、正方形の床タイルを並べる。
+	// 床面と画面の上下端の交点を求め、壁の外まで床を敷く。
 	constexpr float tileSize = 2.5f;
-	constexpr int columns = 17;
-	constexpr int rows = 10;
-	for (int z = 0; z < rows; ++z) {
-		for (int x = 0; x < columns; ++x) {
+	constexpr float floorY = -0.51f;
+	constexpr float firstTileX = -20.0f;
+	constexpr float firstTileZ = -11.25f;
+	const float projectionX = camera_.matProjection.m[0][0];
+	const float projectionY = camera_.matProjection.m[1][1];
+	const float floorDepth = cameraDistance - floorY * down;
+	const auto floorZAtScreenEdge = [&](float ndcY) { return (ndcY * floorDepth - floorY * forward * projectionY) / (down * projectionY - ndcY * forward); };
+	const float nearZ = floorZAtScreenEdge(-1.0f);
+	const float farZ = floorZAtScreenEdge(1.0f);
+	const float halfWidth = (floorDepth + farZ * forward) / projectionX;
+
+	// タイルの並びを保ち、画面シェイクに備えて外周をさらに1列ずつ広げる。
+	const int firstColumn = static_cast<int>(std::floor((-halfWidth - firstTileX) / tileSize)) - 1;
+	const int lastColumn = static_cast<int>(std::ceil((halfWidth - firstTileX) / tileSize)) + 1;
+	const int firstRow = static_cast<int>(std::floor((nearZ - firstTileZ) / tileSize)) - 1;
+	const int lastRow = static_cast<int>(std::ceil((farZ - firstTileZ) / tileSize)) + 1;
+	for (int z = firstRow; z <= lastRow; ++z) {
+		for (int x = firstColumn; x <= lastColumn; ++x) {
 			auto& tile = floorTiles_.emplace_back();
 			tile.Initialize();
-			Pose(tile, {(x - (columns - 1) * 0.5f) * tileSize, (z - (rows - 1) * 0.5f) * tileSize}, -0.56f, {tileSize, 0.1f, tileSize});
+			Pose(tile, {firstTileX + x * tileSize, firstTileZ + z * tileSize}, floorY - 0.05f, {tileSize, 0.1f, tileSize});
 		}
 	}
 	Pose(lampTransform_, {0, 10}, 0.35f, {0.92f, 0.92f, 0.92f});
@@ -166,6 +186,10 @@ void GameScene::Initialize() {
 
 void GameScene::LoadRoom(int number) {
 	room_ = number;
+	shakeFrames_ = 0;
+	shakeOffset_ = {};
+	camera_.translation_ = baseCameraPosition_;
+	camera_.UpdateMatrix();
 	player_ = {0, -9};
 	enemies_.clear();
 	friendly_.clear();
@@ -492,6 +516,7 @@ void GameScene::HitPlayer() {
 	if (invulnerable_ == 0 && dashFrames_ <= 6 && hp_ > 0) {
 		--hp_;
 		invulnerable_ = 52;
+		shakeFrames_ = kShakeDuration;
 	}
 }
 
@@ -557,7 +582,7 @@ void GameScene::UpdateBoss(Enemy& boss) {
 		}
 		const Vec2 direction{std::sin(angle), std::cos(angle)};
 		const Vec2 muzzle = Add(boss.position, Scale(direction, kBossRadius + 0.10f));
-		if (!WallHit(boss.position, muzzle, 0.10f)) {
+		if (!WallHit(boss.position, muzzle, kBossBulletRadius)) {
 			hostile_.push_back({muzzle, Scale(direction, speed), 120, kind});
 		}
 	};
@@ -700,11 +725,13 @@ void GameScene::UpdateShots() {
 	}
 	for (auto shot = hostile_.begin(); shot != hostile_.end();) {
 		const Vec2 next = Add(shot->position, shot->velocity);
-		const auto wall = WallHit(shot->position, next, 0.10f);
+		const float extraRadius = room_ == 3 ? kBossBulletRadius : 0.0f;
+		const auto wall = WallHit(shot->position, next, room_ == 3 ? kBossBulletRadius : 0.10f);
+		const float hitRadius = kPlayerRadius + extraRadius;
 		const auto hit = HitBox(
 		    shot->position, next,
 		    {
-		        player_, {kPlayerRadius, kPlayerRadius}
+		        player_, {hitRadius, hitRadius}
         });
 		const bool hitPlayer = hit && (!wall || *hit < *wall) && dashFrames_ <= 6;
 		if (hitPlayer)
@@ -772,6 +799,7 @@ void GameScene::Update() {
 		LoadRoom(1);
 		return;
 	}
+	UpdateScreenShake();
 	UpdateSamples();
 	if (won_ || hp_ <= 0) {
 		UpdateGeometry();
@@ -808,6 +836,31 @@ void GameScene::Update() {
 	UpdateGeometry();
 }
 
+void GameScene::UpdateScreenShake() {
+	if (shakeFrames_ == 0 && shakeOffset_.x == 0 && shakeOffset_.y == 0) {
+		return;
+	}
+
+	shakeOffset_ = {};
+	if (shakeFrames_ > 0) {
+		const float strength = static_cast<float>(shakeFrames_) / kShakeDuration;
+		const float frame = static_cast<float>(kShakeDuration - shakeFrames_);
+		shakeOffset_ = {10.0f * strength * std::cos(frame * 2.0f), 7.0f * strength * std::sin(frame * 2.7f)};
+		--shakeFrames_;
+	}
+
+	const auto& projection = camera_.matProjection.m;
+	const auto& view = camera_.matView.m;
+	const float x = shakeOffset_.x * 2.0f * baseCameraDistance_ / (Width() * projection[0][0]);
+	const float y = shakeOffset_.y * 2.0f * baseCameraDistance_ / (Height() * projection[1][1]);
+	camera_.translation_ = {
+	    baseCameraPosition_.x - x * view[0][0] + y * view[0][1],
+	    baseCameraPosition_.y - x * view[1][0] + y * view[1][1],
+	    baseCameraPosition_.z - x * view[2][0] + y * view[2][1],
+	};
+	camera_.UpdateMatrix();
+}
+
 void GameScene::UpdateGeometry() {
 	Pose(playerTransform_, player_, 0, {kPlayerScale, kPlayerScale, kPlayerScale}, std::atan2(aim_.x, aim_.y));
 	std::size_t i = 0;
@@ -821,7 +874,8 @@ void GameScene::UpdateGeometry() {
 	}
 	i = 0;
 	for (const Shot& shot : hostile_) {
-		Pose(hostileTransforms_[i++], shot.position, kShotY, {0.46f, 0.46f, 0.46f});
+		const float scale = room_ == 3 ? kBossBulletScale : 0.46f;
+		Pose(hostileTransforms_[i++], shot.position, kShotY, {scale, scale, scale});
 	}
 	i = 0;
 	for (const Sample& sample : samples_) {
@@ -835,10 +889,10 @@ void GameScene::UpdateGeometry() {
 
 void GameScene::Draw() {
 	for (auto& tile : floorTiles_) {
-		blockModel_->Draw(tile, camera_, Color(Paint::Floor));
+		groundModel_->Draw(tile, camera_);
 	}
 	for (auto& tile : wallTiles_) {
-		blockModel_->Draw(tile, camera_, Color(Paint::Rock));
+		blockModel_->Draw(tile, camera_);
 	}
 	if (!doorsOpen_) {
 		for (auto& tile : doorTiles_) {
@@ -877,6 +931,7 @@ void GameScene::Draw() {
 		const float t = static_cast<float>(flight.age) / kFlightFrames;
 		Vec2 point = Add(Scale(flight.start, 1 - t), Scale(scorePosition, t));
 		point.y -= 84.0f * 4 * t * (1 - t);
+		point = Add(point, shakeOffset_);
 		const Vec2 ndc{2.0f * point.x / Width() - 1.0f, 1.0f - 2.0f * point.y / Height()};
 		const auto position = UnprojectNdc(ndc, flightHeight);
 		if (position) {
@@ -894,7 +949,7 @@ void GameScene::DrawDigit(int slot, int value, float x, float y) {
 	}
 
 	auto& sprite = digits_[slot][value];
-	sprite->SetPosition({x - 7.0f, y - 3.0f});
+	sprite->SetPosition({x - 7.0f + shakeOffset_.x, y - 3.0f + shakeOffset_.y});
 	sprite->SetColor(slot >= 5 && slot < 8 ? KamataEngine::Vector4{1, 0.4f, 0.45f, 1} : KamataEngine::Vector4{1, 0.84f, 0.40f, 1});
 	sprite->Draw();
 }

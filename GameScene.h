@@ -74,6 +74,7 @@ private:
 	void UpdateShots();
 	void UpdateSamples();
 	void UpdateGeometry();
+	void UpdateScreenShake();
 	void BuildWallTiles();
 	void RebuildPaths();
 	void MoveEnemy(Enemy& enemy);
@@ -92,9 +93,14 @@ private:
 	void DrawDigit(int slot, int value, float x, float y);
 
 	KamataEngine::Camera camera_;
+	Vec3 baseCameraPosition_{};
+	float baseCameraDistance_ = 0.0f;
+	Vec2 shakeOffset_{};
+	int shakeFrames_ = 0;
 	std::unique_ptr<KamataEngine::Model> playerModel_;
 	std::unique_ptr<KamataEngine::Model> enemyModel_;
 	std::unique_ptr<KamataEngine::Model> blockModel_;
+	std::unique_ptr<KamataEngine::Model> groundModel_;
 	std::unique_ptr<KamataEngine::Model> expCrystalModel_;
 	std::unique_ptr<KamataEngine::Model> playerBulletModel_;
 	std::unique_ptr<KamataEngine::Model> enemyBulletModel_;
