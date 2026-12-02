@@ -691,7 +691,7 @@ void GameScene::UpdateBoss(Enemy& boss) {
 		}
 		break;
 	}
-	boss.timer = secondPhase ? 30 : 46;
+	boss.timer = secondPhase ? 45 : 60;
 }
 
 void GameScene::UpdateEnemies() {
@@ -872,6 +872,9 @@ void GameScene::UpdateSamples() {
 }
 
 void GameScene::Update() {
+	
+#ifdef _DEBUG
+
 	auto* input = KamataEngine::Input::GetInstance();
 	if (input->TriggerKey(DIK_R)) {
 		hp_ = maxHp_ = kStartHp;
@@ -881,8 +884,7 @@ void GameScene::Update() {
 		LoadRoom(1);
 		return;
 	}
-#ifdef _DEBUG
-	// デバッグ時はステージのクリア条件を待たずに次のステージへ進む。
+
 	if (room_ < 3 && input->TriggerKey(DIK_F)) {
 		if (hp_ <= 0) {
 			hp_ = maxHp_;
