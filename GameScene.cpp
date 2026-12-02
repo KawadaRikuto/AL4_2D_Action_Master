@@ -120,9 +120,11 @@ void GameScene::Initialize() {
 		colors_[i].SetColor(palette[i]);
 	}
 	const auto texture = TextureManager::Load("white1x1.png");
-	for (auto& digit : digits_) {
-		for (auto& segment : digit) {
-			segment.reset(Sprite::Create(texture, {0, 0}));
+	for (std::size_t value = 0; value < 10; ++value) {
+		const auto digitTexture = TextureManager::Load("NumberUI/" + std::to_string(value) + ".png");
+		for (auto& slot : digits_) {
+			slot[value].reset(Sprite::Create(digitTexture, {0, 0}));
+			slot[value]->SetSize({30.0f, 30.0f});
 		}
 	}
 	for (auto& sprite : flightSprites_) {
@@ -155,7 +157,7 @@ void GameScene::LoadRoom(int number) {
 	friendly_.clear();
 	hostile_.clear();
 	samples_.clear();
-	doorsOpen_ = rewardPending_ = false;
+	doorsOpen_ = false;
 	dashFrames_ = dashCooldown_ = invulnerable_ = cooldown_ = beamCooldown_ = beamFrames_ = 0;
 	goal_ = -1;
 	const auto now = Clock::now();
@@ -182,11 +184,11 @@ void GameScene::LoadRoom(int number) {
             {3.5f, 0.65f}
         });
 		enemies_ = {
-		    {{-13, 6}, false, 2, 0},
-            {{-6, 7},  false, 2, 0},
-            {{0, 8},   false, 2, 0},
-            {{6, 7},   false, 2, 0},
-            {{13, 6},  false, 2, 0}
+		    {{-13, 6}, false, 3, 0},
+            {{-6, 7},  false, 3, 0},
+            {{0, 8},   false, 3, 0},
+            {{6, 7},   false, 3, 0},
+            {{13, 6},  false, 3, 0}
         };
 	} else if (number == 2) {
 		walls_.push_back({
@@ -198,10 +200,10 @@ void GameScene::LoadRoom(int number) {
             {3, 0.65f}
         });
 		enemies_ = {
-		    {{-12, 4}, true, 3, 45 },
-            {{12, 5},  true, 3, 68 },
-            {{-6, 8},  true, 3, 84 },
-            {{6, 8},   true, 3, 103}
+		    {{-12, 4}, true, 4, 45 },
+            {{12, 5},  true, 4, 68 },
+            {{-6, 8},  true, 4, 84 },
+            {{6, 8},   true, 4, 103}
         };
 	} else {
 		walls_.push_back({
@@ -219,7 +221,6 @@ void GameScene::LoadRoom(int number) {
 	BuildWallTiles();
 	RebuildPaths();
 	UpdateGeometry();
-	UpdateCaption();
 }
 
 void GameScene::BuildWallTiles() {
@@ -470,7 +471,6 @@ void GameScene::UpdateSurvival(Clock::time_point now) {
 	const int seconds = static_cast<int>(std::chrono::ceil<std::chrono::seconds>(survivalDeadline_ - now).count());
 	if (seconds != secondsLeft_) {
 		secondsLeft_ = (std::max)(0, seconds);
-		UpdateCaption();
 	}
 	if (secondsLeft_ == 0 || now < nextSpawn_) {
 		return;
@@ -493,13 +493,13 @@ void GameScene::UpdateSurvival(Clock::time_point now) {
         {0,   -10},
 	};
 	int remaining = late ? 4 : 3;
-	const std::size_t limit = room_ == 1 ? 10 : 8;
+	const std::size_t limit = room_ == 1 ? kEnemyLimit : 10;
 	for (std::size_t attempt = 0; attempt < std::size(entrances) && remaining > 0 && enemies_.size() < limit; ++attempt) {
 		const auto position = entrances[spawnIndex_++ % std::size(entrances)];
 		const bool occupied = std::any_of(enemies_.begin(), enemies_.end(), [&](const Enemy& enemy) { return Length(Sub(enemy.position, position)) < 1.4f; });
 		if (!occupied && Length(Sub(player_, position)) > 4.0f && CanMove(position, position, kEnemyMoveRadius)) {
 			const bool shooter = room_ == 2;
-			enemies_.push_back({position, shooter, shooter ? 3 : 2, 42 + remaining * 9});
+			enemies_.push_back({position, shooter, shooter ? 4 : 3, 42 + remaining * 9});
 			--remaining;
 		}
 	}
@@ -609,7 +609,7 @@ void GameScene::UpdateCombat(bool mouseAimValid) {
 	const bool fire = mouseAimValid && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
 	if (fire && cooldown_ == 0 && friendly_.size() < kShotLimit) {
 		friendly_.push_back({player_, Scale(aim_, 0.48f)});
-		cooldown_ = shotInterval_;
+		cooldown_ = kShotInterval;
 	}
 	if (input->TriggerKey(DIK_Z) && beamCooldown_ == 0) {
 		beamStart_ = player_;
@@ -732,32 +732,11 @@ void GameScene::UpdateSamples() {
 	}
 }
 
-void GameScene::UpdateCaption() {
-	const HWND window = GetActiveWindow();
-	if (!window)
-		return;
-	std::wstring title = L"Shinkaito | Room " + std::to_wstring(room_) + L"/3";
-	if (won_)
-		title += L" | CLEAR! R: Restart";
-	else if (hp_ <= 0)
-		title += L" | GAME OVER | R: Restart";
-	else if (rewardPending_)
-		title += L" | Reward: [1] Faster fire  [2] Max HP +1 / Heal +2";
-	else if (doorsOpen_)
-		title += L" | Go to the north door";
-	else if (room_ < 3)
-		title += L" | Survive: " + std::to_wstring(secondsLeft_) + L"s";
-	else
-		title += L" | BOSS";
-	SetWindowTextW(window, title.c_str());
-}
-
 void GameScene::Update() {
 	auto* input = KamataEngine::Input::GetInstance();
 	if (input->TriggerKey(DIK_R)) {
 		hp_ = maxHp_ = kStartHp;
 		score_ = 0;
-		shotInterval_ = 11;
 		won_ = false;
 		flights_.clear();
 		LoadRoom(1);
@@ -770,7 +749,7 @@ void GameScene::Update() {
 	}
 	UpdatePlayer();
 	const bool mouseAimValid = UpdateAim();
-	if (room_ < 3 && !doorsOpen_ && !rewardPending_) {
+	if (room_ < 3 && !doorsOpen_) {
 		UpdateSurvival(Clock::now());
 		if (secondsLeft_ == 0)
 			hostile_.clear();
@@ -783,35 +762,14 @@ void GameScene::Update() {
 
 	if (hp_ <= 0) {
 		UpdateGeometry();
-		UpdateCaption();
 		return;
 	}
 	const bool stageCleared = room_ < 3 ? secondsLeft_ == 0 : enemies_.empty();
-	if (stageCleared && !doorsOpen_ && !rewardPending_) {
+	if (stageCleared && !doorsOpen_) {
 		enemies_.clear();
 		hostile_.clear();
-		if (room_ == 3) {
-			won_ = true;
-			doorsOpen_ = true;
-		} else {
-			rewardPending_ = true;
-		}
-		UpdateCaption();
-	}
-	if (rewardPending_) {
-		const bool fireReward = input->TriggerKey(DIK_1);
-		const bool hpReward = input->TriggerKey(DIK_2);
-		if (fireReward || hpReward) {
-			if (fireReward)
-				shotInterval_ = (std::max)(5, shotInterval_ - 2);
-			else {
-				++maxHp_;
-				hp_ = (std::min)(maxHp_, hp_ + 2);
-			}
-			rewardPending_ = false;
-			doorsOpen_ = true;
-			UpdateCaption();
-		}
+		doorsOpen_ = true;
+		won_ = room_ == 3;
 	}
 	if (room_ < 3 && doorsOpen_ && player_.y >= 12.1f && std::abs(player_.x) < 1.6f) {
 		LoadRoom(room_ + 1);
@@ -857,7 +815,7 @@ void GameScene::Draw() {
 			blockModel_->Draw(tile, camera_, Color(Paint::Closed));
 		}
 	}
-	const Paint lamp = doorsOpen_ ? Paint::Open : rewardPending_ ? Paint::Lamp : Paint::Rock;
+	const Paint lamp = doorsOpen_ ? Paint::Open : Paint::Rock;
 	blockModel_->Draw(lampTransform_, camera_, Color(lamp));
 	const Paint player = invulnerable_ > 0 && (invulnerable_ / 4) % 2 ? Paint::Hurt : Paint::Player;
 	playerModel_->Draw(playerTransform_, camera_, Color(player));
@@ -898,25 +856,14 @@ void GameScene::Draw() {
 }
 
 void GameScene::DrawDigit(int slot, int value, float x, float y) {
-	constexpr unsigned char masks[] = {63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
-	constexpr float layout[][4] = {
-	    {2,  0,  12, 2},
-        {14, 2,  2,  9},
-        {14, 13, 2,  9},
-        {2,  22, 12, 2},
-        {0,  13, 2,  9},
-        {0,  2,  2,  9},
-        {2,  11, 12, 2},
-	};
-	for (int i = 0; i < 7; ++i) {
-		if ((masks[value] & (1u << i)) == 0)
-			continue;
-		auto& sprite = digits_[slot][i];
-		sprite->SetPosition({x + layout[i][0], y + layout[i][1]});
-		sprite->SetSize({layout[i][2], layout[i][3]});
-		sprite->SetColor(slot >= 5 && slot < 8 ? KamataEngine::Vector4{1, 0.4f, 0.45f, 1} : KamataEngine::Vector4{1, 0.84f, 0.40f, 1});
-		sprite->Draw();
+	if (value < 0 || value > 9) {
+		return;
 	}
+
+	auto& sprite = digits_[slot][value];
+	sprite->SetPosition({x - 7.0f, y - 3.0f});
+	sprite->SetColor(slot >= 5 && slot < 8 ? KamataEngine::Vector4{1, 0.4f, 0.45f, 1} : KamataEngine::Vector4{1, 0.84f, 0.40f, 1});
+	sprite->Draw();
 }
 
 void GameScene::DrawScoreUI() {
