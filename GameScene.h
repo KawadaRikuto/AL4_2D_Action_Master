@@ -87,6 +87,7 @@ private:
 	static Vec2 Center(int cell);
 	static void Pose(Transform& transform, Vec2 position, float height, Vec3 scale, float yaw = 0.0f);
 	std::optional<Vec2> Project(Vec2 position) const;
+	std::optional<Vec2> UnprojectNdc(Vec2 ndc, float height) const;
 	Tint* Color(Paint paint);
 	void DrawDigit(int slot, int value, float x, float y);
 
@@ -94,6 +95,9 @@ private:
 	std::unique_ptr<KamataEngine::Model> playerModel_;
 	std::unique_ptr<KamataEngine::Model> enemyModel_;
 	std::unique_ptr<KamataEngine::Model> blockModel_;
+	std::unique_ptr<KamataEngine::Model> expCrystalModel_;
+	std::unique_ptr<KamataEngine::Model> playerBulletModel_;
+	std::unique_ptr<KamataEngine::Model> enemyBulletModel_;
 	std::array<Tint, static_cast<int>(Paint::Count)> colors_;
 	Transform playerTransform_, lampTransform_, beamTransform_;
 	std::list<Transform> floorTiles_;
@@ -103,7 +107,7 @@ private:
 	std::array<Transform, kShotLimit> friendlyTransforms_, hostileTransforms_;
 	std::array<Transform, 24> sampleTransforms_;
 	std::array<std::array<std::unique_ptr<Sprite>, 10>, 11> digits_;
-	std::array<std::unique_ptr<Sprite>, 24> flightSprites_;
+	std::array<Transform, 24> flightTransforms_;
 
 	std::vector<Box> walls_;
 	std::list<Enemy> enemies_;

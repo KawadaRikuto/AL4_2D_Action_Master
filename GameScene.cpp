@@ -76,13 +76,32 @@ void GameScene::Initialize() {
 	playerModel_.reset(Model::CreateFromOBJ("player", true));
 	enemyModel_.reset(Model::CreateFromOBJ("enemy", true));
 	blockModel_.reset(Model::CreateFromOBJ("block", true));
+	expCrystalModel_.reset(Model::CreateFromOBJ("expCrystal", false));
+	playerBulletModel_.reset(Model::CreateFromOBJ("playerBullet", false));
+	enemyBulletModel_.reset(Model::CreateFromOBJ("enemyBullet", false));
 	camera_.Initialize();
-	camera_.rotation_ = {1.57079632679f, 0, 0};
+	constexpr float pitch = 65.0f * 3.14159265358979323846f / 180.0f;
+	const float down = std::sin(pitch);
+	const float forward = std::cos(pitch);
+	camera_.rotation_ = {pitch, 0, 0};
 	camera_.UpdateMatrix();
 
-	// 縦横の両方が収まる最小限の距離を現在の投影行列から求める。
-	const float cameraHeight = (std::max)((kHalfX + 0.6f) * camera_.matProjection.m[0][0], (kHalfZ + 0.6f) * camera_.matProjection.m[1][1]) + 0.65f;
-	camera_.translation_ = {0, cameraHeight, 0};
+	// 手前の辺は透視投影で大きく見えるため、四隅と壁の高さを確認する。
+	constexpr float frameLimit = 0.96f;
+	float cameraDistance = 1.0f;
+	for (float x : {-21.25f, 21.25f}) {
+		for (float z : {-12.5f, 12.5f}) {
+			for (float y : {-0.61f, 0.5f}) {
+				const float depthOffset = z * forward - y * down;
+				const float viewY = z * down + y * forward;
+				const float horizontal = std::abs(x) * camera_.matProjection.m[0][0];
+				const float vertical = std::abs(viewY) * camera_.matProjection.m[1][1];
+				const float required = (std::max)(horizontal, vertical) / frameLimit - depthOffset;
+				cameraDistance = (std::max)(cameraDistance, required);
+			}
+		}
+	}
+	camera_.translation_ = {0, cameraDistance * down, -cameraDistance * forward};
 	camera_.UpdateMatrix();
 
 	for (auto* transform : {&playerTransform_, &lampTransform_, &beamTransform_}) {
@@ -98,6 +117,7 @@ void GameScene::Initialize() {
 	initialize(friendlyTransforms_);
 	initialize(hostileTransforms_);
 	initialize(sampleTransforms_);
+	initialize(flightTransforms_);
 
 	const Vector4 palette[] = {
 	    {0.07f, 0.16f, 0.24f, 1},
@@ -119,18 +139,12 @@ void GameScene::Initialize() {
 		colors_[i].Initialize();
 		colors_[i].SetColor(palette[i]);
 	}
-	const auto texture = TextureManager::Load("white1x1.png");
 	for (std::size_t value = 0; value < 10; ++value) {
 		const auto digitTexture = TextureManager::Load("NumberUI/" + std::to_string(value) + ".png");
 		for (auto& slot : digits_) {
 			slot[value].reset(Sprite::Create(digitTexture, {0, 0}));
 			slot[value]->SetSize({30.0f, 30.0f});
 		}
-	}
-	for (auto& sprite : flightSprites_) {
-		sprite.reset(Sprite::Create(texture, {0, 0}));
-		sprite->SetSize({8, 8});
-		sprite->SetColor({1, 0.74f, 0.2f, 1});
 	}
 	// 1枚のモデルを引き伸ばさず、正方形の床タイルを並べる。
 	constexpr float tileSize = 2.5f;
@@ -183,12 +197,13 @@ void GameScene::LoadRoom(int number) {
 		    {0,    1    },
             {3.5f, 0.65f}
         });
+		// ステージ1
 		enemies_ = {
-		    {{-13, 6}, false, 3, 0},
-            {{-6, 7},  false, 3, 0},
-            {{0, 8},   false, 3, 0},
-            {{6, 7},   false, 3, 0},
-            {{13, 6},  false, 3, 0}
+		    {{-13, 6}, false, 2, 0},
+            {{-6, 7},  false, 2, 0},
+            {{0, 8},   false, 2, 0},
+            {{6, 7},   false, 2, 0},
+            {{13, 6},  false, 2, 0}
         };
 	} else if (number == 2) {
 		walls_.push_back({
@@ -199,11 +214,12 @@ void GameScene::LoadRoom(int number) {
 		    {6, 3    },
             {3, 0.65f}
         });
+		// ステージ2
 		enemies_ = {
-		    {{-12, 4}, true, 4, 45 },
-            {{12, 5},  true, 4, 68 },
-            {{-6, 8},  true, 4, 84 },
-            {{6, 8},   true, 4, 103}
+		    {{-12, 4}, true, 3, 45 },
+            {{12, 5},  true, 3, 68 },
+            {{-6, 8},  true, 3, 84 },
+            {{6, 8},   true, 3, 103}
         };
 	} else {
 		walls_.push_back({
@@ -349,6 +365,20 @@ bool GameScene::UpdateAim() {
 	}
 	const float nx = 2.0f * mouse.x / client.right - 1.0f;
 	const float ny = 1.0f - 2.0f * mouse.y / client.bottom;
+	const auto target = UnprojectNdc({nx, ny}, kShotY);
+	if (!target) {
+		return false;
+	}
+
+	const Vec2 difference = Sub(*target, player_);
+	if (Length(difference) <= 0.001f) {
+		return false;
+	}
+	aim_ = Unit(difference);
+	return true;
+}
+
+std::optional<GameScene::Vec2> GameScene::UnprojectNdc(Vec2 ndc, float height) const {
 	float vp[4][4]{};
 	for (int row = 0; row < 4; ++row) {
 		for (int column = 0; column < 4; ++column) {
@@ -357,23 +387,23 @@ bool GameScene::UpdateAim() {
 			}
 		}
 	}
-	const float a = vp[0][0] - nx * vp[0][3];
-	const float b = vp[2][0] - nx * vp[2][3];
-	const float c = vp[0][1] - ny * vp[0][3];
-	const float d = vp[2][1] - ny * vp[2][3];
-	const float w = vp[3][3] + kShotY * vp[1][3];
-	const float e = nx * w - vp[3][0] - kShotY * vp[1][0];
-	const float f = ny * w - vp[3][1] - kShotY * vp[1][1];
+	const float a = vp[0][0] - ndc.x * vp[0][3];
+	const float b = vp[2][0] - ndc.x * vp[2][3];
+	const float c = vp[0][1] - ndc.y * vp[0][3];
+	const float d = vp[2][1] - ndc.y * vp[2][3];
+	const float w = vp[3][3] + height * vp[1][3];
+	const float e = ndc.x * w - vp[3][0] - height * vp[1][0];
+	const float f = ndc.y * w - vp[3][1] - height * vp[1][1];
 	const float determinant = a * d - b * c;
-	if (std::abs(determinant) > 0.000001f) {
-		const Vec2 target{(e * d - b * f) / determinant, (a * f - e * c) / determinant};
-		const Vec2 difference = Sub(target, player_);
-		if (std::isfinite(target.x) && std::isfinite(target.y) && Length(difference) > 0.001f && target.x * vp[0][3] + target.y * vp[2][3] + w > 0) {
-			aim_ = Unit(difference);
-			return true;
-		}
+	if (std::abs(determinant) <= 0.000001f) {
+		return std::nullopt;
 	}
-	return false;
+
+	const Vec2 point{(e * d - b * f) / determinant, (a * f - e * c) / determinant};
+	if (!std::isfinite(point.x) || !std::isfinite(point.y) || point.x * vp[0][3] + point.y * vp[2][3] + w <= 0.000001f) {
+		return std::nullopt;
+	}
+	return point;
 }
 
 int GameScene::Cell(Vec2 position) {
@@ -493,13 +523,13 @@ void GameScene::UpdateSurvival(Clock::time_point now) {
         {0,   -10},
 	};
 	int remaining = late ? 4 : 3;
-	const std::size_t limit = room_ == 1 ? kEnemyLimit : 10;
+	const std::size_t limit = room_ == 1 ? 12 : 6;
 	for (std::size_t attempt = 0; attempt < std::size(entrances) && remaining > 0 && enemies_.size() < limit; ++attempt) {
 		const auto position = entrances[spawnIndex_++ % std::size(entrances)];
 		const bool occupied = std::any_of(enemies_.begin(), enemies_.end(), [&](const Enemy& enemy) { return Length(Sub(enemy.position, position)) < 1.4f; });
 		if (!occupied && Length(Sub(player_, position)) > 4.0f && CanMove(position, position, kEnemyMoveRadius)) {
 			const bool shooter = room_ == 2;
-			enemies_.push_back({position, shooter, shooter ? 4 : 3, 42 + remaining * 9});
+			enemies_.push_back({position, shooter, shooter ? 3 : 2, 42 + remaining * 9});
 			--remaining;
 		}
 	}
@@ -689,7 +719,7 @@ void GameScene::UpdateShots() {
 }
 
 std::optional<GameScene::Vec2> GameScene::Project(Vec2 position) const {
-	const float point[] = {position.x, 0.2f, position.y, 1.0f};
+	const float point[] = {position.x, 0.32f, position.y, 1.0f};
 	float view[4]{}, clip[4]{};
 	for (int row = 0; row < 4; ++row) {
 		for (int col = 0; col < 4; ++col)
@@ -717,7 +747,7 @@ void GameScene::UpdateSamples() {
 		const Vec2 diff = Sub(player_, sample->position);
 		const float distance = Length(diff);
 		const bool clear = !WallHit(sample->position, player_, 0.03f);
-		if (clear && distance <= 0.48f && flights_.size() < flightSprites_.size()) {
+		if (clear && distance <= 0.48f && flights_.size() < flightTransforms_.size()) {
 			flights_.push_back({Project(sample->position).value_or(Vec2{Width() / 2, Height() / 2})});
 			sample = samples_.erase(sample);
 			continue;
@@ -787,15 +817,15 @@ void GameScene::UpdateGeometry() {
 	}
 	i = 0;
 	for (const Shot& shot : friendly_) {
-		Pose(friendlyTransforms_[i++], shot.position, kShotY, {0.13f, 0.13f, 0.30f}, std::atan2(shot.velocity.x, shot.velocity.y));
+		Pose(friendlyTransforms_[i++], shot.position, kShotY, {0.56f, 0.56f, 0.56f}, std::atan2(shot.velocity.x, shot.velocity.y));
 	}
 	i = 0;
 	for (const Shot& shot : hostile_) {
-		Pose(hostileTransforms_[i++], shot.position, kShotY, {0.24f, 0.22f, 0.24f});
+		Pose(hostileTransforms_[i++], shot.position, kShotY, {0.46f, 0.46f, 0.46f});
 	}
 	i = 0;
 	for (const Sample& sample : samples_) {
-		Pose(sampleTransforms_[i++], sample.position, 0.2f, {0.23f, 0.23f, 0.23f}, 0.78f);
+		Pose(sampleTransforms_[i++], sample.position, 0.32f, {0.46f, 0.46f, 0.46f}, 0.78f);
 	}
 	if (beamFrames_ > 0) {
 		const Vec2 diff = Sub(beamEnd_, beamStart_);
@@ -828,31 +858,34 @@ void GameScene::Draw() {
 		enemyModel_->Draw(enemyTransforms_[i++], camera_, Color(color));
 	}
 	for (i = 0; i < friendly_.size(); ++i) {
-		blockModel_->Draw(friendlyTransforms_[i], camera_, Color(Paint::Friendly));
+		playerBulletModel_->Draw(friendlyTransforms_[i], camera_);
 	}
-	i = 0;
-	for (const Shot& shot : hostile_) {
-		Paint paint = Paint::Hostile;
-		switch (shot.kind) {
-		case ShotKind::Fan:
-			paint = Paint::Lamp;
-			break;
-		case ShotKind::Spiral:
-			paint = Paint::Shooter;
-			break;
-		case ShotKind::Burst:
-			paint = Paint::Sample;
-			break;
-		default:
-			break;
-		}
-		blockModel_->Draw(hostileTransforms_[i++], camera_, Color(paint));
+	for (i = 0; i < hostile_.size(); ++i) {
+		enemyBulletModel_->Draw(hostileTransforms_[i], camera_);
 	}
 	for (i = 0; i < samples_.size(); ++i) {
-		blockModel_->Draw(sampleTransforms_[i], camera_, Color(Paint::Sample));
+		expCrystalModel_->Draw(sampleTransforms_[i], camera_);
 	}
 	if (beamFrames_ > 0)
 		blockModel_->Draw(beamTransform_, camera_, Color(Paint::Friendly));
+
+	// 画面上の回収軌道を、壁より上の平面へ戻して元のモデルを描く。
+	const Vec2 scorePosition{Width() - 128.0f, 33.0f};
+	constexpr float flightHeight = 3.0f;
+	i = 0;
+	for (const Flight& flight : flights_) {
+		const float t = static_cast<float>(flight.age) / kFlightFrames;
+		Vec2 point = Add(Scale(flight.start, 1 - t), Scale(scorePosition, t));
+		point.y -= 84.0f * 4 * t * (1 - t);
+		const Vec2 ndc{2.0f * point.x / Width() - 1.0f, 1.0f - 2.0f * point.y / Height()};
+		const auto position = UnprojectNdc(ndc, flightHeight);
+		if (position) {
+			auto& transform = flightTransforms_[i++];
+			constexpr float scale = 0.69f;
+			Pose(transform, *position, flightHeight, {scale, scale, scale}, t * 6.2831853f);
+			expCrystalModel_->Draw(transform, camera_);
+		}
+	}
 }
 
 void GameScene::DrawDigit(int slot, int value, float x, float y) {
@@ -879,14 +912,4 @@ void GameScene::DrawScoreUI() {
 	const int objective = room_ < 3 ? secondsLeft_ : enemies_.empty() ? 0 : enemies_.front().hp;
 	DrawDigit(9, objective / 10, Width() * 0.5f - 20.0f, 22);
 	DrawDigit(10, objective % 10, Width() * 0.5f, 22);
-
-	const Vec2 end{right - 8, 33};
-	std::size_t i = 0;
-	for (const Flight& flight : flights_) {
-		const float t = static_cast<float>(flight.age) / kFlightFrames;
-		Vec2 point = Add(Scale(flight.start, 1 - t), Scale(end, t));
-		point.y -= 84.0f * 4 * t * (1 - t);
-		flightSprites_[i]->SetPosition({point.x - 4, point.y - 4});
-		flightSprites_[i++]->Draw();
-	}
 }
