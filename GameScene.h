@@ -46,6 +46,7 @@ private:
 		Vec2 position;
 		float speed = 0.0f;
 		bool attracting = false;
+		Transform transform;
 	};
 	struct Flight {
 		Vec2 start;
@@ -69,9 +70,12 @@ private:
 	void UpdateEnemies();
 	void UpdateSurvival(Clock::time_point now);
 	void UpdateBoss(Enemy& boss);
+	void SetBossWalls();
+	void UpdateBossWalls(Clock::time_point now);
 	float EnemyRadius() const;
 	void UpdateCombat(bool mouseAimValid);
 	void UpdateShots();
+	void DropSamples(Vec2 position);
 	void UpdateSamples();
 	void UpdateGeometry();
 	void UpdateScreenShake();
@@ -112,7 +116,6 @@ private:
 	std::array<Transform, 4> doorTiles_;
 	std::array<Transform, kEnemyLimit> enemyTransforms_;
 	std::array<Transform, kShotLimit> friendlyTransforms_, hostileTransforms_;
-	std::array<Transform, 24> sampleTransforms_;
 	std::array<std::array<std::unique_ptr<Sprite>, 10>, 8> digits_;
 	std::array<std::unique_ptr<Sprite>, kStartHp> hpHearts_;
 	std::array<Transform, 24> flightTransforms_;
@@ -129,6 +132,8 @@ private:
 	Vec2 beamStart_{}, beamEnd_{};
 	Clock::time_point survivalDeadline_{};
 	Clock::time_point nextSpawn_{};
+	Clock::time_point nextBossWallSwitch_{};
+	bool bossWallsHorizontal_ = true;
 	float bossMovePhase_ = 0.0f;
 	int secondsLeft_ = 60, spawnIndex_ = 0, bossPattern_ = 0;
 

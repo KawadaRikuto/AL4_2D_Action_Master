@@ -34,6 +34,7 @@ constexpr float kShooterScale = 1.18f;
 constexpr float kBossScale = 3.45f;
 constexpr float kBossRadius = 1.75f;
 constexpr int kFlightFrames = 36;
+constexpr auto kBossWallInterval = std::chrono::seconds(8);
 constexpr int kNeighbors[][2] = {
     {1,  0 },
     {-1, 0 },
@@ -124,7 +125,6 @@ void GameScene::Initialize() {
 	initialize(enemyTransforms_);
 	initialize(friendlyTransforms_);
 	initialize(hostileTransforms_);
-	initialize(sampleTransforms_);
 	initialize(flightTransforms_);
 
 	const Vector4 palette[] = {
@@ -254,14 +254,10 @@ void GameScene::LoadRoom(int number) {
             {{6, 8},   true, 3, 103}
         };
 	} else {
-		walls_.push_back({
-		    {-11,  1   },
-            {0.8f, 2.6f}
-        });
-		walls_.push_back({
-		    {11,   1   },
-            {0.8f, 2.6f}
-        });
+		bossWallsHorizontal_ = false;
+		nextBossWallSwitch_ = now + kBossWallInterval;
+		walls_.resize(walls_.size() + 2);
+		SetBossWalls();
 		enemies_ = {
 		    {{0, 5}, true, kBossHp, 76}
         };
@@ -269,6 +265,71 @@ void GameScene::LoadRoom(int number) {
 	BuildWallTiles();
 	RebuildPaths();
 	UpdateGeometry();
+}
+
+void GameScene::SetBossWalls() {
+	Box& first = walls_[walls_.size() - 2];
+	Box& second = walls_.back();
+	if (bossWallsHorizontal_) {
+		first = {
+		    {0,    8.5f },
+            {7.0f, 0.65f}
+        };
+		second = {
+		    {0,    -8.5f},
+            {7.0f, 0.65f}
+        };
+	} else {
+		first = {
+		    {-11.0f, 0   },
+            {0.8f,   4.0f}
+        };
+		second = {
+		    {11.0f, 0   },
+            {0.8f,  4.0f}
+        };
+	}
+}
+
+void GameScene::UpdateBossWalls(Clock::time_point now) {
+	if (now < nextBossWallSwitch_) {
+		return;
+	}
+	nextBossWallSwitch_ = now + kBossWallInterval;
+	bossWallsHorizontal_ = !bossWallsHorizontal_;
+	SetBossWalls();
+
+	// モデルの見た目にも余裕を持たせ、移動先が他の壁と重ならないことを確認する。
+	constexpr float clearance = 0.90f;
+	constexpr float separation = 0.02f;
+	for (std::size_t i = walls_.size() - 2; i < walls_.size(); ++i) {
+		const Box& wall = walls_[i];
+		const Vec2 offset = Sub(player_, wall.center);
+		const Vec2 paddedHalf = Add(wall.half, {clearance, clearance});
+		if (std::abs(offset.x) > paddedHalf.x || std::abs(offset.y) > paddedHalf.y) {
+			continue;
+		}
+		const Vec2 exitDistance = Add(paddedHalf, {separation, separation});
+		const std::array<Vec2, 4> exits{
+		    {
+             {wall.center.x - exitDistance.x, player_.y},
+             {wall.center.x + exitDistance.x, player_.y},
+             {player_.x, wall.center.y - exitDistance.y},
+             {player_.x, wall.center.y + exitDistance.y},
+		     }
+        };
+		Vec2 nearest = player_;
+		float nearestDistance = 0.0f;
+		for (const Vec2& exit : exits) {
+			const float distance = Length(Sub(exit, player_));
+			if ((nearestDistance == 0.0f || distance < nearestDistance) && CanMove(exit, exit, clearance)) {
+				nearest = exit;
+				nearestDistance = distance;
+			}
+		}
+		player_ = nearest;
+	}
+	BuildWallTiles();
 }
 
 void GameScene::BuildWallTiles() {
@@ -561,7 +622,7 @@ void GameScene::UpdateSurvival(Clock::time_point now) {
         {0,   -10},
 	};
 	int remaining = late ? 4 : 3;
-	const std::size_t limit = room_ == 1 ? 12 : 8;
+	const std::size_t limit = room_ == 1 ? 12 : 7;
 	for (std::size_t attempt = 0; attempt < std::size(entrances) && remaining > 0 && enemies_.size() < limit; ++attempt) {
 		const auto position = entrances[spawnIndex_++ % std::size(entrances)];
 		const bool occupied = std::any_of(enemies_.begin(), enemies_.end(), [&](const Enemy& enemy) { return Length(Sub(enemy.position, position)) < 1.4f; });
@@ -696,8 +757,7 @@ void GameScene::UpdateCombat(bool mouseAimValid) {
 			}
 		}
 		if (closest != enemies_.end() && --closest->hp <= 0) {
-			if (samples_.size() < sampleTransforms_.size())
-				samples_.push_back({closest->position});
+			DropSamples(closest->position);
 			enemies_.erase(closest);
 		}
 		beamEnd_ = Add(player_, Scale(Sub(end, player_), first));
@@ -725,8 +785,7 @@ void GameScene::UpdateShots() {
 		}
 		const bool hitEnemy = closest != enemies_.end();
 		if (hitEnemy && --closest->hp <= 0) {
-			if (samples_.size() < sampleTransforms_.size())
-				samples_.push_back({closest->position});
+			DropSamples(closest->position);
 			enemies_.erase(closest);
 		}
 		if (wall || hitEnemy || --shot->life <= 0) {
@@ -774,6 +833,16 @@ std::optional<GameScene::Vec2> GameScene::Project(Vec2 position) const {
 	return Vec2{(1 + clip[0] / clip[3]) * Width() * 0.5f, (1 - clip[1] / clip[3]) * Height() * 0.5f};
 }
 
+void GameScene::DropSamples(Vec2 position) {
+	const int count = room_ == 2 ? 2 : 1;
+	for (int i = 0; i < count; ++i) {
+		auto& sample = samples_.emplace_back();
+		sample.transform.Initialize();
+		const Vec2 offset{count == 2 ? (i == 0 ? -0.36f : 0.36f) : 0.0f, 0.0f};
+		sample.position = Slide(position, offset, 0.03f);
+	}
+}
+
 void GameScene::UpdateSamples() {
 	for (auto flight = flights_.begin(); flight != flights_.end();) {
 		if (++flight->age >= kFlightFrames) {
@@ -787,7 +856,7 @@ void GameScene::UpdateSamples() {
 		const Vec2 diff = Sub(player_, sample->position);
 		const float distance = Length(diff);
 		const bool clear = !WallHit(sample->position, player_, 0.03f);
-		if (clear && distance <= 0.48f && flights_.size() < flightTransforms_.size()) {
+		if ((doorsOpen_ || (clear && distance <= 0.48f)) && flights_.size() < flightTransforms_.size()) {
 			flights_.push_back({Project(sample->position).value_or(Vec2{Width() / 2, Height() / 2})});
 			sample = samples_.erase(sample);
 			continue;
@@ -812,11 +881,24 @@ void GameScene::Update() {
 		LoadRoom(1);
 		return;
 	}
+#ifdef _DEBUG
+	// デバッグ時はステージのクリア条件を待たずに次のステージへ進む。
+	if (room_ < 3 && input->TriggerKey(DIK_F)) {
+		if (hp_ <= 0) {
+			hp_ = maxHp_;
+		}
+		LoadRoom(room_ + 1);
+		return;
+	}
+#endif
 	UpdateScreenShake();
 	UpdateSamples();
 	if (won_ || hp_ <= 0) {
 		UpdateGeometry();
 		return;
+	}
+	if (room_ == 3) {
+		UpdateBossWalls(Clock::now());
 	}
 	UpdatePlayer();
 	const bool mouseAimValid = UpdateAim();
@@ -842,7 +924,7 @@ void GameScene::Update() {
 		doorsOpen_ = true;
 		won_ = room_ == 3;
 	}
-	if (room_ < 3 && doorsOpen_ && player_.y >= 12.1f && std::abs(player_.x) < 1.6f) {
+	if (room_ < 3 && doorsOpen_ && samples_.empty() && player_.y >= 12.1f && std::abs(player_.x) < 1.6f) {
 		LoadRoom(room_ + 1);
 		return;
 	}
@@ -890,9 +972,8 @@ void GameScene::UpdateGeometry() {
 		const float scale = room_ == 3 ? kBossBulletScale : 0.46f;
 		Pose(hostileTransforms_[i++], shot.position, kShotY, {scale, scale, scale});
 	}
-	i = 0;
-	for (const Sample& sample : samples_) {
-		Pose(sampleTransforms_[i++], sample.position, 0.32f, {0.46f, 0.46f, 0.46f}, 0.78f);
+	for (auto& sample : samples_) {
+		Pose(sample.transform, sample.position, 0.32f, {0.46f, 0.46f, 0.46f}, 0.78f);
 	}
 	if (beamFrames_ > 0) {
 		const Vec2 diff = Sub(beamEnd_, beamStart_);
@@ -930,8 +1011,8 @@ void GameScene::Draw() {
 	for (i = 0; i < hostile_.size(); ++i) {
 		enemyBulletModel_->Draw(hostileTransforms_[i], camera_);
 	}
-	for (i = 0; i < samples_.size(); ++i) {
-		expCrystalModel_->Draw(sampleTransforms_[i], camera_);
+	for (auto& sample : samples_) {
+		expCrystalModel_->Draw(sample.transform, camera_);
 	}
 	if (beamFrames_ > 0)
 		blockModel_->Draw(beamTransform_, camera_, Color(Paint::Friendly));
