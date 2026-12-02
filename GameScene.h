@@ -78,6 +78,7 @@ private:
 	void BuildWallTiles();
 	void RebuildPaths();
 	void MoveEnemy(Enemy& enemy);
+	bool IsDodgeInvulnerable() const;
 	void HitPlayer();
 
 	bool CanMove(Vec2 from, Vec2 to, float radius) const;
@@ -112,7 +113,8 @@ private:
 	std::array<Transform, kEnemyLimit> enemyTransforms_;
 	std::array<Transform, kShotLimit> friendlyTransforms_, hostileTransforms_;
 	std::array<Transform, 24> sampleTransforms_;
-	std::array<std::array<std::unique_ptr<Sprite>, 10>, 11> digits_;
+	std::array<std::array<std::unique_ptr<Sprite>, 10>, 8> digits_;
+	std::array<std::unique_ptr<Sprite>, kStartHp> hpHearts_;
 	std::array<Transform, 24> flightTransforms_;
 
 	std::vector<Box> walls_;
@@ -135,5 +137,6 @@ private:
 	int cooldown_ = 0, beamCooldown_ = 0, beamFrames_ = 0;
 	bool wasRightMouseDown_ = false;
 	int dashFrames_ = 0, dashCooldown_ = 0, invulnerable_ = 0;
+	int dodgeInvulnerableFrames_ = 0;
 	bool doorsOpen_ = false, won_ = false;
 };

@@ -21,6 +21,8 @@ V2 Unit(V2 v) {
 float Width() { return static_cast<float>(KamataEngine::WinApp::kWindowWidth); }
 float Height() { return static_cast<float>(KamataEngine::WinApp::kWindowHeight); }
 constexpr float kShotY = 0.1f;
+constexpr int kDashDuration = 14;
+constexpr int kDodgeGraceFrames = 6;
 constexpr float kBossBulletScale = 1.0f;
 constexpr float kBossBulletRadius = 0.30f;
 constexpr int kShakeDuration = 13;
@@ -152,6 +154,11 @@ void GameScene::Initialize() {
 			slot[value]->SetSize({30.0f, 30.0f});
 		}
 	}
+	const auto heartTexture = TextureManager::Load("PlayerHP.png");
+	for (auto& heart : hpHearts_) {
+		heart.reset(Sprite::Create(heartTexture, {0, 0}));
+		heart->SetSize({48.0f, 48.0f});
+	}
 	// 床面と画面の上下端の交点を求め、壁の外まで床を敷く。
 	constexpr float tileSize = 2.5f;
 	constexpr float floorY = -0.51f;
@@ -196,6 +203,7 @@ void GameScene::LoadRoom(int number) {
 	hostile_.clear();
 	samples_.clear();
 	doorsOpen_ = false;
+	dodgeInvulnerableFrames_ = 0;
 	dashFrames_ = dashCooldown_ = invulnerable_ = cooldown_ = beamCooldown_ = beamFrames_ = 0;
 	goal_ = -1;
 	const auto now = Clock::now();
@@ -363,6 +371,8 @@ void GameScene::UpdatePlayer() {
 		--dashCooldown_;
 	if (dashFrames_ > 0)
 		--dashFrames_;
+	if (dodgeInvulnerableFrames_ > 0)
+		--dodgeInvulnerableFrames_;
 	if (invulnerable_ > 0)
 		--invulnerable_;
 	const bool rightMouseDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
@@ -374,7 +384,8 @@ void GameScene::UpdatePlayer() {
 			UpdateAim();
 		}
 		dashDirection_ = Length(direction) > 0 ? direction : aim_;
-		dashFrames_ = 14;
+		dashFrames_ = kDashDuration;
+		dodgeInvulnerableFrames_ = kDashDuration + kDodgeGraceFrames;
 		dashCooldown_ = 41;
 	}
 	player_ = Slide(player_, dashFrames_ > 0 ? Scale(dashDirection_, 0.32f) : Scale(direction, 0.13f), kPlayerRadius);
@@ -512,8 +523,10 @@ void GameScene::MoveEnemy(Enemy& enemy) {
 		enemy.waypoint = -1;
 }
 
+bool GameScene::IsDodgeInvulnerable() const { return dodgeInvulnerableFrames_ > 0; }
+
 void GameScene::HitPlayer() {
-	if (invulnerable_ == 0 && dashFrames_ <= 6 && hp_ > 0) {
+	if (invulnerable_ == 0 && !IsDodgeInvulnerable() && hp_ > 0) {
 		--hp_;
 		invulnerable_ = 52;
 		shakeFrames_ = kShakeDuration;
@@ -548,7 +561,7 @@ void GameScene::UpdateSurvival(Clock::time_point now) {
         {0,   -10},
 	};
 	int remaining = late ? 4 : 3;
-	const std::size_t limit = room_ == 1 ? 12 : 6;
+	const std::size_t limit = room_ == 1 ? 12 : 8;
 	for (std::size_t attempt = 0; attempt < std::size(entrances) && remaining > 0 && enemies_.size() < limit; ++attempt) {
 		const auto position = entrances[spawnIndex_++ % std::size(entrances)];
 		const bool occupied = std::any_of(enemies_.begin(), enemies_.end(), [&](const Enemy& enemy) { return Length(Sub(enemy.position, position)) < 1.4f; });
@@ -733,7 +746,7 @@ void GameScene::UpdateShots() {
 		    {
 		        player_, {hitRadius, hitRadius}
         });
-		const bool hitPlayer = hit && (!wall || *hit < *wall) && dashFrames_ <= 6;
+		const bool hitPlayer = hit && (!wall || *hit < *wall) && !IsDodgeInvulnerable();
 		if (hitPlayer)
 			HitPlayer();
 		if (wall || hitPlayer || --shot->life <= 0) {
@@ -950,7 +963,7 @@ void GameScene::DrawDigit(int slot, int value, float x, float y) {
 
 	auto& sprite = digits_[slot][value];
 	sprite->SetPosition({x - 7.0f + shakeOffset_.x, y - 3.0f + shakeOffset_.y});
-	sprite->SetColor(slot >= 5 && slot < 8 ? KamataEngine::Vector4{1, 0.4f, 0.45f, 1} : KamataEngine::Vector4{1, 0.84f, 0.40f, 1});
+	sprite->SetColor({1, 0.84f, 0.40f, 1});
 	sprite->Draw();
 }
 
@@ -961,10 +974,15 @@ void GameScene::DrawScoreUI() {
 		DrawDigit(i, remainingScore % 10, right + 20.0f * i, 22);
 		remainingScore /= 10;
 	}
-	DrawDigit(5, hp_, right, 54);
-	DrawDigit(6, maxHp_, right + 26, 54);
-	DrawDigit(8, room_, right, 86);
+	const int heartCount = (std::min)(maxHp_, static_cast<int>(hpHearts_.size()));
+	for (int i = 0; i < heartCount; ++i) {
+		auto& heart = hpHearts_[i];
+		heart->SetPosition({16.0f + 40.0f * i + shakeOffset_.x, 12.0f + shakeOffset_.y});
+		heart->SetColor(i < hp_ ? KamataEngine::Vector4{1, 1, 1, 1} : KamataEngine::Vector4{0.32f, 0.32f, 0.32f, 1});
+		heart->Draw();
+	}
+	DrawDigit(5, room_, right, 86);
 	const int objective = room_ < 3 ? secondsLeft_ : enemies_.empty() ? 0 : enemies_.front().hp;
-	DrawDigit(9, objective / 10, Width() * 0.5f - 20.0f, 22);
-	DrawDigit(10, objective % 10, Width() * 0.5f, 22);
+	DrawDigit(6, objective / 10, Width() * 0.5f - 20.0f, 22);
+	DrawDigit(7, objective % 10, Width() * 0.5f, 22);
 }
