@@ -126,6 +126,7 @@ private:
 	std::array<std::array<std::unique_ptr<Sprite>, 10>, 8> digits_;
 	std::array<std::unique_ptr<Sprite>, kStartHp> hpHearts_;
 	std::unique_ptr<Sprite> operationUI_, titleUI_, subTitleUI_;
+	std::unique_ptr<Sprite> timerLeftUI_, timerRightUI_, bossObjectiveUI_;
 	std::unique_ptr<Sprite> gameOverUI_, gameClearUI_, returnTitleUI_;
 	std::unique_ptr<Sprite> bossHpBack_, bossHpFill_, dashGaugeBack_, dashGaugeFill_;
 	std::array<Transform, 24> flightTransforms_;

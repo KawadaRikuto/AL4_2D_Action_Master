@@ -286,6 +286,12 @@ void GameScene::Initialize() {
 	dashGaugeFill_.reset(Sprite::Create(TextureManager::Load("DashGaugeFill.png"), {0, 0}));
 	operationUI_.reset(Sprite::Create(TextureManager::Load("OperationUI.png"), {16.0f, Height() - 160.0f}));
 	operationUI_->SetSize({288.0f, 144.0f});
+	timerLeftUI_.reset(Sprite::Create(TextureManager::Load("TimerLeft.png"), {0, 0}));
+	timerRightUI_.reset(Sprite::Create(TextureManager::Load("TimerRight.png"), {0, 0}));
+	timerLeftUI_->SetSize({150.0f, 50.0f});
+	timerRightUI_->SetSize({150.0f, 50.0f});
+	bossObjectiveUI_.reset(Sprite::Create(TextureManager::Load("BossUI.png"), {0, 0}));
+	bossObjectiveUI_->SetSize({150.0f, 50.0f});
 	titleUI_.reset(Sprite::Create(TextureManager::Load("TitleUI.png"), {0, 0}));
 	titleUI_->SetSize({Width(), Height()});
 	subTitleUI_.reset(Sprite::Create(TextureManager::Load("SubTitleUI.png"), {0, 0}));
@@ -1288,9 +1294,17 @@ void GameScene::DrawScoreUI() {
 	}
 
 	if (room_ < 3) {
-		DrawDigit(6, secondsLeft_ / 10, Width() * 0.5f - 20.0f, 22);
-		DrawDigit(7, secondsLeft_ % 10, Width() * 0.5f, 22);
+		const float center = Width() * 0.5f;
+		// 画像内の透明な余白を含めて、文字を数字の両側に揃える。
+		timerLeftUI_->SetPosition({center - 130.0f + shakeOffset_.x, 11.0f + shakeOffset_.y});
+		timerRightUI_->SetPosition({center + 13.0f + shakeOffset_.x, 11.0f + shakeOffset_.y});
+		timerLeftUI_->Draw();
+		DrawDigit(6, secondsLeft_ / 10, center - 20.0f, 22);
+		DrawDigit(7, secondsLeft_ % 10, center, 22);
+		timerRightUI_->Draw();
 	} else if (!enemies_.empty()) {
+		bossObjectiveUI_->SetPosition({Width() * 0.5f - 75.0f + shakeOffset_.x, 11.0f + shakeOffset_.y});
+		bossObjectiveUI_->Draw();
 		const Enemy& boss = enemies_.front();
 		constexpr float bossGaugeHeight = 2.596468f * kBossScale;
 		if (const auto head = Project(boss.position, bossGaugeHeight)) {
