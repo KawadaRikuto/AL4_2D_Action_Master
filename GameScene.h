@@ -62,9 +62,10 @@ private:
 	static constexpr int kEnemyLimit = 14;
 	using Clock = std::chrono::steady_clock;
 	static constexpr int kShotLimit = 144;
-	enum class Paint { Floor, Rock, Player, Hurt, Enemy, Shooter, Warning, Friendly, Hostile, Sample, Lamp, Closed, Open, Count };
+	enum class Paint { Floor, Rock, Player, Hurt, Enemy, Shooter, Warning, Hostile, Sample, Lamp, Closed, Open, Count };
 
 	void LoadRoom(int number);
+	void UpdateTitle();
 	void UpdatePlayer();
 	bool UpdateAim();
 	void UpdateEnemies();
@@ -111,7 +112,7 @@ private:
 	std::unique_ptr<KamataEngine::Model> playerBulletModel_;
 	std::unique_ptr<KamataEngine::Model> enemyBulletModel_;
 	std::array<Tint, static_cast<int>(Paint::Count)> colors_;
-	Transform playerTransform_, lampTransform_, beamTransform_;
+	Transform playerTransform_, lampTransform_;
 	std::list<Transform> floorTiles_;
 	std::list<Transform> wallTiles_;
 	std::array<Transform, 4> doorTiles_;
@@ -119,6 +120,8 @@ private:
 	std::array<Transform, kShotLimit> friendlyTransforms_, hostileTransforms_;
 	std::array<std::array<std::unique_ptr<Sprite>, 10>, 8> digits_;
 	std::array<std::unique_ptr<Sprite>, kStartHp> hpHearts_;
+	std::unique_ptr<Sprite> operationUI_, titleUI_, subTitleUI_;
+	std::unique_ptr<Sprite> gameOverUI_, gameClearUI_;
 	std::unique_ptr<Sprite> bossHpBack_, bossHpFill_, dashGaugeBack_, dashGaugeFill_;
 	std::array<Transform, 24> flightTransforms_;
 
@@ -131,7 +134,6 @@ private:
 	int goal_ = -1;
 
 	Vec2 player_{0, -9}, aim_{0, 1}, dashDirection_{0, 1};
-	Vec2 beamStart_{}, beamEnd_{};
 	Clock::time_point survivalDeadline_{};
 	Clock::time_point nextSpawn_{};
 	Clock::time_point nextBossWallSwitch_{};
@@ -141,9 +143,13 @@ private:
 
 	int room_ = 1, hp_ = kStartHp, maxHp_ = kStartHp, score_ = 0;
 	static constexpr int kShotInterval = 11;
-	int cooldown_ = 0, beamCooldown_ = 0, beamFrames_ = 0;
+	int cooldown_ = 0;
 	bool wasRightMouseDown_ = false;
 	int dashFrames_ = 0, dashCooldown_ = 0, invulnerable_ = 0;
 	int dodgeInvulnerableFrames_ = 0;
+	enum class Scene { Title, Gameplay };
+	Scene scene_ = Scene::Title;
+	Clock::time_point titleStartedAt_{};
+	float titlePatrolAngle_ = 0.0f;
 	bool doorsOpen_ = false, won_ = false;
 };

@@ -121,7 +121,7 @@ void GameScene::Initialize() {
 	camera_.translation_ = baseCameraPosition_;
 	camera_.UpdateMatrix();
 
-	for (auto* transform : {&playerTransform_, &lampTransform_, &beamTransform_}) {
+	for (auto* transform : {&playerTransform_, &lampTransform_}) {
 		transform->Initialize();
 	}
 	const auto initialize = [](auto& transforms) {
@@ -142,8 +142,7 @@ void GameScene::Initialize() {
         {1,     0.4f,  0.45f, 1},
         {0.48f, 0.91f, 0.76f, 1},
         {0.73f, 0.55f, 1,     1},
-        {1,     0.86f, 0.36f, 1},
-	    {0.4f,  0.94f, 1,     1},
+	    {1,     0.86f, 0.36f, 1},
         {1,     0.26f, 0.32f, 1},
         {1,     0.74f, 0.2f,  1},
         {1,     0.9f,  0.42f, 1},
@@ -171,6 +170,16 @@ void GameScene::Initialize() {
 	bossHpFill_.reset(Sprite::Create(TextureManager::Load("BossHPFill.png"), {0, 0}));
 	dashGaugeBack_.reset(Sprite::Create(TextureManager::Load("DashGaugeBack.png"), {0, 0}));
 	dashGaugeFill_.reset(Sprite::Create(TextureManager::Load("DashGaugeFill.png"), {0, 0}));
+	operationUI_.reset(Sprite::Create(TextureManager::Load("OperationUI.png"), {16.0f, Height() - 160.0f}));
+	operationUI_->SetSize({288.0f, 144.0f});
+	titleUI_.reset(Sprite::Create(TextureManager::Load("TitleUI.png"), {0, 0}));
+	titleUI_->SetSize({Width(), Height()});
+	subTitleUI_.reset(Sprite::Create(TextureManager::Load("SubTitleUI.png"), {0, 0}));
+	subTitleUI_->SetSize({Width(), Height()});
+	gameOverUI_.reset(Sprite::Create(TextureManager::Load("GameOverUI.png"), {0, 0}));
+	gameClearUI_.reset(Sprite::Create(TextureManager::Load("GameClearUI.png"), {0, 0}));
+	gameOverUI_->SetSize({Width(), Height()});
+	gameClearUI_->SetSize({Width(), Height()});
 	// 床面と画面の上下端の交点を求め、壁の外まで床を敷く。
 	constexpr float tileSize = 2.5f;
 	constexpr float floorY = -0.51f;
@@ -201,6 +210,7 @@ void GameScene::Initialize() {
 		Pose(doorTiles_[i], {static_cast<float>(i) - 1.5f, 12}, 0, {1, 1, 1});
 	}
 	LoadRoom(1);
+	titleStartedAt_ = Clock::now();
 }
 
 void GameScene::LoadRoom(int number) {
@@ -216,7 +226,7 @@ void GameScene::LoadRoom(int number) {
 	samples_.clear();
 	doorsOpen_ = false;
 	dodgeInvulnerableFrames_ = 0;
-	dashFrames_ = dashCooldown_ = invulnerable_ = cooldown_ = beamCooldown_ = beamFrames_ = 0;
+	dashFrames_ = dashCooldown_ = invulnerable_ = cooldown_ = 0;
 	goal_ = -1;
 	const auto now = Clock::now();
 	survivalDeadline_ = now + std::chrono::seconds(60);
@@ -740,41 +750,12 @@ void GameScene::UpdateEnemies() {
 }
 
 void GameScene::UpdateCombat(bool mouseAimValid) {
-	auto* input = KamataEngine::Input::GetInstance();
 	if (cooldown_ > 0)
 		--cooldown_;
-	if (beamCooldown_ > 0)
-		--beamCooldown_;
-	if (beamFrames_ > 0)
-		--beamFrames_;
 	const bool fire = mouseAimValid && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
 	if (fire && cooldown_ == 0 && friendly_.size() < kShotLimit) {
 		friendly_.push_back({player_, Scale(aim_, 0.48f)});
 		cooldown_ = kShotInterval;
-	}
-	if (input->TriggerKey(DIK_Z) && beamCooldown_ == 0) {
-		beamStart_ = player_;
-		const Vec2 end = Add(player_, Scale(aim_, 24));
-		float first = WallHit(player_, end, 0).value_or(1.0f);
-		auto closest = enemies_.end();
-		for (auto enemy = enemies_.begin(); enemy != enemies_.end(); ++enemy) {
-			const auto hit = HitBox(
-			    player_, end,
-			    {
-			        enemy->position, {EnemyRadius(), EnemyRadius()}
-            });
-			if (hit && *hit < first) {
-				first = *hit;
-				closest = enemy;
-			}
-		}
-		if (closest != enemies_.end() && --closest->hp <= 0) {
-			DropSamples(closest->position);
-			enemies_.erase(closest);
-		}
-		beamEnd_ = Add(player_, Scale(Sub(end, player_), first));
-		beamFrames_ = 6;
-		beamCooldown_ = 70;
 	}
 }
 
@@ -883,11 +864,38 @@ void GameScene::UpdateSamples() {
 	}
 }
 
+void GameScene::UpdateTitle() {
+	constexpr float twoPi = 6.28318530718f;
+	const float nextAngle = std::fmod(titlePatrolAngle_ + 0.025f, twoPi);
+	std::size_t index = 0;
+	for (Enemy& enemy : enemies_) {
+		const float offset = static_cast<float>(index++) * 1.2f;
+		const float current = titlePatrolAngle_ + offset;
+		const float next = nextAngle + offset;
+		const Vec2 delta{
+		    1.5f * (std::sin(next) - std::sin(current)),
+		    0.8f * (std::cos(next) - std::cos(current)),
+		};
+		enemy.position = Add(enemy.position, delta);
+		enemy.yaw = std::atan2(delta.x, delta.y);
+	}
+	titlePatrolAngle_ = nextAngle;
+	UpdateGeometry();
+}
+
 void GameScene::Update() {
+	auto* input = KamataEngine::Input::GetInstance();
+	if (scene_ == Scene::Title) {
+		if (input->TriggerKey(DIK_SPACE)) {
+			scene_ = Scene::Gameplay;
+			LoadRoom(1);
+		} else {
+			UpdateTitle();
+		}
+		return;
+	}
 
 #ifdef _DEBUG
-
-	auto* input = KamataEngine::Input::GetInstance();
 	if (input->TriggerKey(DIK_R)) {
 		hp_ = maxHp_ = kStartHp;
 		score_ = 0;
@@ -989,10 +997,6 @@ void GameScene::UpdateGeometry() {
 	for (auto& sample : samples_) {
 		Pose(sample.transform, sample.position, 0.32f, {0.46f, 0.46f, 0.46f}, 0.78f);
 	}
-	if (beamFrames_ > 0) {
-		const Vec2 diff = Sub(beamEnd_, beamStart_);
-		Pose(beamTransform_, Add(beamStart_, Scale(diff, 0.5f)), kShotY, {0.10f, 0.10f, Length(diff)}, std::atan2(diff.x, diff.y));
-	}
 }
 
 void GameScene::Draw() {
@@ -1009,12 +1013,14 @@ void GameScene::Draw() {
 	}
 	const Paint lamp = doorsOpen_ ? Paint::Open : Paint::Rock;
 	blockModel_->Draw(lampTransform_, camera_, Color(lamp));
-	const bool playerHurt = invulnerable_ > 0 && (invulnerable_ / 4) % 2;
-	for (auto& model : playerModels_) {
-		if (playerHurt) {
-			model->Draw(playerTransform_, camera_, Color(Paint::Hurt));
-		} else {
-			model->Draw(playerTransform_, camera_);
+	if (scene_ == Scene::Gameplay) {
+		const bool playerHurt = invulnerable_ > 0 && (invulnerable_ / 4) % 2;
+		for (auto& model : playerModels_) {
+			if (playerHurt) {
+				model->Draw(playerTransform_, camera_, Color(Paint::Hurt));
+			} else {
+				model->Draw(playerTransform_, camera_);
+			}
 		}
 	}
 
@@ -1026,6 +1032,9 @@ void GameScene::Draw() {
 		auto& model = room_ == 3 ? enemyModel_ : enemySmallModel_;
 		model->Draw(enemyTransforms_[i++], camera_, Color(color));
 	}
+	if (scene_ == Scene::Title) {
+		return;
+	}
 	for (i = 0; i < friendly_.size(); ++i) {
 		playerBulletModel_->Draw(friendlyTransforms_[i], camera_);
 	}
@@ -1035,8 +1044,6 @@ void GameScene::Draw() {
 	for (auto& sample : samples_) {
 		expCrystalModel_->Draw(sample.transform, camera_);
 	}
-	if (beamFrames_ > 0)
-		blockModel_->Draw(beamTransform_, camera_, Color(Paint::Friendly));
 
 	// 画面上の回収軌道を、壁より上の平面へ戻して元のモデルを描く。
 	const Vec2 scorePosition{Width() - 128.0f, 33.0f};
@@ -1084,6 +1091,26 @@ void GameScene::DrawGauge(Sprite& background, Sprite& fill, Vec2 position, Vec2 
 }
 
 void GameScene::DrawScoreUI() {
+	if (scene_ == Scene::Title) {
+		titleUI_->Draw();
+		constexpr auto blinkInterval = std::chrono::milliseconds(500);
+		const auto intervals = (Clock::now() - titleStartedAt_) / blinkInterval;
+		if (intervals % 2 == 0) {
+			subTitleUI_->Draw();
+		}
+		return;
+	}
+	if (hp_ <= 0) {
+		gameOverUI_->Draw();
+		return;
+	}
+	if (won_) {
+		gameClearUI_->Draw();
+		return;
+	}
+	if (room_ == 1) {
+		operationUI_->Draw();
+	}
 	const float right = Width() - 120.0f;
 	int remainingScore = score_;
 	for (int i = 4; i >= 0; --i) {
