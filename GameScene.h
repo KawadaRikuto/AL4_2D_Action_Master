@@ -92,9 +92,10 @@ private:
 	static int Cell(Vec2 position);
 	static Vec2 Center(int cell);
 	static void Pose(Transform& transform, Vec2 position, float height, Vec3 scale, float yaw = 0.0f);
-	std::optional<Vec2> Project(Vec2 position) const;
+	std::optional<Vec2> Project(Vec2 position, float height) const;
 	std::optional<Vec2> UnprojectNdc(Vec2 ndc, float height) const;
 	Tint* Color(Paint paint);
+	void DrawGauge(Sprite& background, Sprite& fill, Vec2 position, Vec2 size, float ratio);
 	void DrawDigit(int slot, int value, float x, float y);
 
 	KamataEngine::Camera camera_;
@@ -102,8 +103,8 @@ private:
 	float baseCameraDistance_ = 0.0f;
 	Vec2 shakeOffset_{};
 	int shakeFrames_ = 0;
-	std::unique_ptr<KamataEngine::Model> playerModel_;
-	std::unique_ptr<KamataEngine::Model> enemyModel_;
+	std::array<std::unique_ptr<KamataEngine::Model>, 5> playerModels_;
+	std::unique_ptr<KamataEngine::Model> enemyModel_, enemySmallModel_;
 	std::unique_ptr<KamataEngine::Model> blockModel_;
 	std::unique_ptr<KamataEngine::Model> groundModel_;
 	std::unique_ptr<KamataEngine::Model> expCrystalModel_;
@@ -118,6 +119,7 @@ private:
 	std::array<Transform, kShotLimit> friendlyTransforms_, hostileTransforms_;
 	std::array<std::array<std::unique_ptr<Sprite>, 10>, 8> digits_;
 	std::array<std::unique_ptr<Sprite>, kStartHp> hpHearts_;
+	std::unique_ptr<Sprite> bossHpBack_, bossHpFill_, dashGaugeBack_, dashGaugeFill_;
 	std::array<Transform, 24> flightTransforms_;
 
 	std::vector<Box> walls_;

@@ -1,0 +1,5 @@
+newmtl Surface
+Ka 1 1 1
+Kd 1 1 1
+d 1
+map_Kd PlayerBody.png

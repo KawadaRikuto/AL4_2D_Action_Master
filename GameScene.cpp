@@ -22,6 +22,7 @@ float Width() { return static_cast<float>(KamataEngine::WinApp::kWindowWidth); }
 float Height() { return static_cast<float>(KamataEngine::WinApp::kWindowHeight); }
 constexpr float kShotY = 0.1f;
 constexpr int kDashDuration = 14;
+constexpr int kDashCooldownFrames = 41;
 constexpr int kDodgeGraceFrames = 6;
 constexpr float kBossBulletScale = 1.0f;
 constexpr float kBossBulletRadius = 0.30f;
@@ -29,9 +30,10 @@ constexpr int kShakeDuration = 13;
 constexpr float kPlayerScale = 1.20f;
 constexpr float kPlayerRadius = 0.54f;
 constexpr float kEnemyMoveRadius = 0.52f;
+constexpr float kSmallEnemyModelWidth = 3.43706f;
 constexpr float kSmallEnemyScale = 1.05f;
 constexpr float kShooterScale = 1.18f;
-constexpr float kBossScale = 3.45f;
+constexpr float kBossScale = 3.45f / 2.154958f;
 constexpr float kBossRadius = 1.75f;
 constexpr int kFlightFrames = 36;
 constexpr auto kBossWallInterval = std::chrono::seconds(8);
@@ -79,8 +81,14 @@ GameScene::Tint* GameScene::Color(Paint paint) { return &colors_[static_cast<int
 
 void GameScene::Initialize() {
 	using namespace KamataEngine;
-	playerModel_.reset(Model::CreateFromOBJ("player", true));
-	enemyModel_.reset(Model::CreateFromOBJ("enemy", true));
+	constexpr std::array<const char*, 5> playerParts{
+	    "playerBodyPart", "playerFacePart", "playerHairPart", "playerLensPart", "playerLightPart",
+	};
+	for (std::size_t i = 0; i < playerParts.size(); ++i) {
+		playerModels_[i].reset(Model::CreateFromOBJ(playerParts[i], true));
+	}
+	enemyModel_.reset(Model::CreateFromOBJ("BossEnemy", true));
+	enemySmallModel_.reset(Model::CreateFromOBJ("enemySmall", true));
 	blockModel_.reset(Model::CreateFromOBJ("block", true));
 	groundModel_.reset(Model::CreateFromOBJ("ground", false));
 	expCrystalModel_.reset(Model::CreateFromOBJ("expCrystal", false));
@@ -159,6 +167,10 @@ void GameScene::Initialize() {
 		heart.reset(Sprite::Create(heartTexture, {0, 0}));
 		heart->SetSize({48.0f, 48.0f});
 	}
+	bossHpBack_.reset(Sprite::Create(TextureManager::Load("BossHPBack.png"), {0, 0}));
+	bossHpFill_.reset(Sprite::Create(TextureManager::Load("BossHPFill.png"), {0, 0}));
+	dashGaugeBack_.reset(Sprite::Create(TextureManager::Load("DashGaugeBack.png"), {0, 0}));
+	dashGaugeFill_.reset(Sprite::Create(TextureManager::Load("DashGaugeFill.png"), {0, 0}));
 	// 床面と画面の上下端の交点を求め、壁の外まで床を敷く。
 	constexpr float tileSize = 2.5f;
 	constexpr float floorY = -0.51f;
@@ -447,7 +459,7 @@ void GameScene::UpdatePlayer() {
 		dashDirection_ = Length(direction) > 0 ? direction : aim_;
 		dashFrames_ = kDashDuration;
 		dodgeInvulnerableFrames_ = kDashDuration + kDodgeGraceFrames;
-		dashCooldown_ = 41;
+		dashCooldown_ = kDashCooldownFrames;
 	}
 	player_ = Slide(player_, dashFrames_ > 0 ? Scale(dashDirection_, 0.32f) : Scale(direction, 0.13f), kPlayerRadius);
 }
@@ -817,8 +829,8 @@ void GameScene::UpdateShots() {
 	}
 }
 
-std::optional<GameScene::Vec2> GameScene::Project(Vec2 position) const {
-	const float point[] = {position.x, 0.32f, position.y, 1.0f};
+std::optional<GameScene::Vec2> GameScene::Project(Vec2 position, float height) const {
+	const float point[] = {position.x, height, position.y, 1.0f};
 	float view[4]{}, clip[4]{};
 	for (int row = 0; row < 4; ++row) {
 		for (int col = 0; col < 4; ++col)
@@ -857,7 +869,7 @@ void GameScene::UpdateSamples() {
 		const float distance = Length(diff);
 		const bool clear = !WallHit(sample->position, player_, 0.03f);
 		if ((doorsOpen_ || (clear && distance <= 0.48f)) && flights_.size() < flightTransforms_.size()) {
-			flights_.push_back({Project(sample->position).value_or(Vec2{Width() / 2, Height() / 2})});
+			flights_.push_back({Project(sample->position, 0.32f).value_or(Vec2{Width() / 2, Height() / 2})});
 			sample = samples_.erase(sample);
 			continue;
 		}
@@ -872,7 +884,7 @@ void GameScene::UpdateSamples() {
 }
 
 void GameScene::Update() {
-	
+
 #ifdef _DEBUG
 
 	auto* input = KamataEngine::Input::GetInstance();
@@ -962,7 +974,7 @@ void GameScene::UpdateGeometry() {
 	Pose(playerTransform_, player_, 0, {kPlayerScale, kPlayerScale, kPlayerScale}, std::atan2(aim_.x, aim_.y));
 	std::size_t i = 0;
 	for (const Enemy& enemy : enemies_) {
-		const float size = room_ == 3 ? kBossScale : enemy.shooter ? kShooterScale : kSmallEnemyScale;
+		const float size = room_ == 3 ? kBossScale : (enemy.shooter ? kShooterScale : kSmallEnemyScale) / kSmallEnemyModelWidth;
 		Pose(enemyTransforms_[i++], enemy.position, 0, {size, size, size}, enemy.yaw);
 	}
 	i = 0;
@@ -997,15 +1009,22 @@ void GameScene::Draw() {
 	}
 	const Paint lamp = doorsOpen_ ? Paint::Open : Paint::Rock;
 	blockModel_->Draw(lampTransform_, camera_, Color(lamp));
-	const Paint player = invulnerable_ > 0 && (invulnerable_ / 4) % 2 ? Paint::Hurt : Paint::Player;
-	playerModel_->Draw(playerTransform_, camera_, Color(player));
+	const bool playerHurt = invulnerable_ > 0 && (invulnerable_ / 4) % 2;
+	for (auto& model : playerModels_) {
+		if (playerHurt) {
+			model->Draw(playerTransform_, camera_, Color(Paint::Hurt));
+		} else {
+			model->Draw(playerTransform_, camera_);
+		}
+	}
 
 	std::size_t i = 0;
 	for (const Enemy& enemy : enemies_) {
 		const bool hasClearShot = Length(Sub(player_, enemy.position)) <= 13.0f && !WallHit(enemy.position, player_, 0);
 		const bool charging = enemy.shooter && enemy.timer <= 24 && (room_ == 3 || hasClearShot);
 		const Paint color = charging ? Paint::Warning : enemy.shooter ? Paint::Shooter : Paint::Enemy;
-		enemyModel_->Draw(enemyTransforms_[i++], camera_, Color(color));
+		auto& model = room_ == 3 ? enemyModel_ : enemySmallModel_;
+		model->Draw(enemyTransforms_[i++], camera_, Color(color));
 	}
 	for (i = 0; i < friendly_.size(); ++i) {
 		playerBulletModel_->Draw(friendlyTransforms_[i], camera_);
@@ -1050,6 +1069,20 @@ void GameScene::DrawDigit(int slot, int value, float x, float y) {
 	sprite->Draw();
 }
 
+void GameScene::DrawGauge(Sprite& background, Sprite& fill, Vec2 position, Vec2 size, float ratio) {
+	background.SetPosition(position);
+	background.SetSize(size);
+	background.Draw();
+
+	const float amount = std::clamp(ratio, 0.0f, 1.0f);
+	if (amount > 0.0f) {
+		// 添付の背景と塗り画像の寸法差に合わせて、四辺に4pxの余白を取る。
+		fill.SetPosition(Add(position, {4.0f, 4.0f}));
+		fill.SetSize({(size.x - 8.0f) * amount, size.y - 8.0f});
+		fill.Draw();
+	}
+}
+
 void GameScene::DrawScoreUI() {
 	const float right = Width() - 120.0f;
 	int remainingScore = score_;
@@ -1065,7 +1098,33 @@ void GameScene::DrawScoreUI() {
 		heart->Draw();
 	}
 	DrawDigit(5, room_, right, 86);
-	const int objective = room_ < 3 ? secondsLeft_ : enemies_.empty() ? 0 : enemies_.front().hp;
-	DrawDigit(6, objective / 10, Width() * 0.5f - 20.0f, 22);
-	DrawDigit(7, objective % 10, Width() * 0.5f, 22);
+	if (dashCooldown_ > 0 && hp_ > 0 && !won_) {
+		const auto head = Project(player_, 1.84f * kPlayerScale);
+		if (head) {
+			constexpr Vec2 gaugeSize{76.0f, 14.0f};
+			const Vec2 position{
+			    std::clamp(head->x - gaugeSize.x * 0.5f, 4.0f, Width() - gaugeSize.x - 4.0f),
+			    std::clamp(head->y - gaugeSize.y - 8.0f, 4.0f, Height() - gaugeSize.y - 4.0f),
+			};
+			const float dashReady = 1.0f - static_cast<float>(dashCooldown_) / kDashCooldownFrames;
+			DrawGauge(*dashGaugeBack_, *dashGaugeFill_, position, gaugeSize, dashReady);
+		}
+	}
+
+	if (room_ < 3) {
+		DrawDigit(6, secondsLeft_ / 10, Width() * 0.5f - 20.0f, 22);
+		DrawDigit(7, secondsLeft_ % 10, Width() * 0.5f, 22);
+	} else if (!enemies_.empty()) {
+		const Enemy& boss = enemies_.front();
+		constexpr float bossGaugeHeight = 2.596468f * kBossScale;
+		if (const auto head = Project(boss.position, bossGaugeHeight)) {
+			constexpr Vec2 size{160.0f, 16.0f};
+			const Vec2 position{
+			    std::clamp(head->x - size.x * 0.5f, 4.0f, Width() - size.x - 4.0f),
+			    std::clamp(head->y - size.y - 8.0f, 4.0f, Height() - size.y - 4.0f),
+			};
+			const float bossHp = static_cast<float>(boss.hp) / kBossHp;
+			DrawGauge(*bossHpBack_, *bossHpFill_, position, size, bossHp);
+		}
+	}
 }
