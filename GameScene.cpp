@@ -2,6 +2,11 @@
 #include "WorldTransformUpdate.h"
 
 #include <Windows.h>
+#include <cstring>
+#include <fstream>
+#include <xaudio2.h>
+
+#pragma comment(lib, "xaudio2.lib")
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -69,6 +74,115 @@ void UpdateWorldTransform(KamataEngine::WorldTransform& t) {
 	m[3][3] = 1;
 	t.TransferMatrix();
 }
+
+struct GameScene::SceneAudio {
+	enum Sound { Title, Stage, Boss, Shot, Dash, Hit, Pickup, Confirm, Count };
+
+	struct Clip {
+		std::vector<BYTE> samples;
+		IXAudio2SourceVoice* voice = nullptr;
+	};
+
+	IXAudio2* engine = nullptr;
+	IXAudio2MasteringVoice* master = nullptr;
+	std::array<Clip, Count> clips;
+	Sound currentMusic = Count;
+
+	~SceneAudio() {
+		for (auto& clip : clips) {
+			if (clip.voice) {
+				clip.voice->DestroyVoice();
+			}
+		}
+		if (master) {
+			master->DestroyVoice();
+		}
+		if (engine) {
+			engine->Release();
+		}
+	}
+
+	void Initialize() {
+		if (FAILED(XAudio2Create(&engine)) || FAILED(engine->CreateMasteringVoice(&master))) {
+			return;
+		}
+		constexpr std::array<const char*, Count> paths{
+		    "Resources/Audio/bgm_title.wav",      "Resources/Audio/bgm_stage.wav",     "Resources/Audio/bgm_boss.wav",          "Resources/Audio/se_player_shot.wav",
+		    "Resources/Audio/se_player_dash.wav", "Resources/Audio/se_player_hit.wav", "Resources/Audio/se_crystal_pickup.wav", "Resources/Audio/se_ui_confirm.wav",
+		};
+		for (std::size_t i = 0; i < paths.size(); ++i) {
+			LoadClip(clips[i], paths[i]);
+		}
+	}
+
+	void LoadClip(Clip& clip, const char* path) {
+		std::ifstream file(path, std::ios::binary);
+		char header[12]{};
+		if (!file.read(header, sizeof(header)) || std::memcmp(header, "RIFF", 4) != 0 || std::memcmp(header + 8, "WAVE", 4) != 0) {
+			return;
+		}
+
+		WAVEFORMATEX format{};
+		constexpr DWORD pcmFormatSize = 16;
+		char id[4];
+		DWORD size;
+		while (file.read(id, sizeof(id)) && file.read(reinterpret_cast<char*>(&size), sizeof(size))) {
+			const auto offset = file.tellg();
+			if (std::memcmp(id, "fmt ", 4) == 0 && size >= pcmFormatSize) {
+				file.read(reinterpret_cast<char*>(&format), pcmFormatSize);
+			} else if (std::memcmp(id, "data", 4) == 0 && size > 0 && size <= XAUDIO2_MAX_BUFFER_BYTES) {
+				clip.samples.resize(size);
+				if (!file.read(reinterpret_cast<char*>(clip.samples.data()), size)) {
+					return;
+				}
+			}
+			if (!clip.samples.empty() && format.wFormatTag != 0) {
+				break;
+			}
+			const auto chunkSize = static_cast<std::streamoff>(size) + static_cast<std::streamoff>(size & 1u);
+			file.seekg(offset + chunkSize);
+		}
+
+		if (format.wFormatTag == WAVE_FORMAT_PCM && format.wBitsPerSample == 16 && !clip.samples.empty()) {
+			engine->CreateSourceVoice(&clip.voice, &format);
+		}
+	}
+
+	void Play(Sound sound, float volume, bool loop = false) {
+		auto& clip = clips[sound];
+		if (!clip.voice) {
+			return;
+		}
+		clip.voice->Stop();
+		clip.voice->FlushSourceBuffers();
+		clip.voice->SetVolume(volume);
+		XAUDIO2_BUFFER buffer{};
+		buffer.AudioBytes = static_cast<UINT32>(clip.samples.size());
+		buffer.pAudioData = clip.samples.data();
+		buffer.Flags = XAUDIO2_END_OF_STREAM;
+		buffer.LoopCount = loop ? XAUDIO2_LOOP_INFINITE : 0;
+		if (SUCCEEDED(clip.voice->SubmitSourceBuffer(&buffer))) {
+			clip.voice->Start();
+		}
+	}
+
+	void SetMusic(Sound music) {
+		if (currentMusic == music) {
+			return;
+		}
+		if (currentMusic != Count && clips[currentMusic].voice) {
+			clips[currentMusic].voice->Stop();
+			clips[currentMusic].voice->FlushSourceBuffers();
+		}
+		currentMusic = music;
+		if (music != Count) {
+			Play(music, 0.28f, true);
+		}
+	}
+};
+
+GameScene::GameScene() : audio_(std::make_unique<SceneAudio>()) {}
+GameScene::~GameScene() = default;
 
 void GameScene::Pose(Transform& t, Vec2 p, float y, Vec3 scale, float yaw) {
 	t.translation_ = {p.x, y, p.y};
@@ -180,6 +294,8 @@ void GameScene::Initialize() {
 	gameClearUI_.reset(Sprite::Create(TextureManager::Load("GameClearUI.png"), {0, 0}));
 	gameOverUI_->SetSize({Width(), Height()});
 	gameClearUI_->SetSize({Width(), Height()});
+	returnTitleUI_.reset(Sprite::Create(TextureManager::Load("ReturnTitleUI.png"), {0, 0}));
+	returnTitleUI_->SetSize({Width(), Height()});
 	// 床面と画面の上下端の交点を求め、壁の外まで床を敷く。
 	constexpr float tileSize = 2.5f;
 	constexpr float floorY = -0.51f;
@@ -209,12 +325,14 @@ void GameScene::Initialize() {
 	for (std::size_t i = 0; i < doorTiles_.size(); ++i) {
 		Pose(doorTiles_[i], {static_cast<float>(i) - 1.5f, 12}, 0, {1, 1, 1});
 	}
+	audio_->Initialize();
 	LoadRoom(1);
 	titleStartedAt_ = Clock::now();
 }
 
 void GameScene::LoadRoom(int number) {
 	room_ = number;
+	audio_->SetMusic(scene_ == Scene::Title ? SceneAudio::Title : room_ == 3 ? SceneAudio::Boss : SceneAudio::Stage);
 	shakeFrames_ = 0;
 	shakeOffset_ = {};
 	camera_.translation_ = baseCameraPosition_;
@@ -470,6 +588,7 @@ void GameScene::UpdatePlayer() {
 		dashFrames_ = kDashDuration;
 		dodgeInvulnerableFrames_ = kDashDuration + kDodgeGraceFrames;
 		dashCooldown_ = kDashCooldownFrames;
+		audio_->Play(SceneAudio::Dash, 0.34f);
 	}
 	player_ = Slide(player_, dashFrames_ > 0 ? Scale(dashDirection_, 0.32f) : Scale(direction, 0.13f), kPlayerRadius);
 }
@@ -611,6 +730,10 @@ bool GameScene::IsDodgeInvulnerable() const { return dodgeInvulnerableFrames_ > 
 void GameScene::HitPlayer() {
 	if (invulnerable_ == 0 && !IsDodgeInvulnerable() && hp_ > 0) {
 		--hp_;
+		audio_->Play(SceneAudio::Hit, 0.55f);
+		if (hp_ == 0) {
+			audio_->SetMusic(SceneAudio::Count);
+		}
 		invulnerable_ = 52;
 		shakeFrames_ = kShakeDuration;
 	}
@@ -756,6 +879,7 @@ void GameScene::UpdateCombat(bool mouseAimValid) {
 	if (fire && cooldown_ == 0 && friendly_.size() < kShotLimit) {
 		friendly_.push_back({player_, Scale(aim_, 0.48f)});
 		cooldown_ = kShotInterval;
+		audio_->Play(SceneAudio::Shot, 0.25f);
 	}
 }
 
@@ -837,6 +961,7 @@ void GameScene::DropSamples(Vec2 position) {
 }
 
 void GameScene::UpdateSamples() {
+	const int scoreBeforePickup = score_;
 	for (auto flight = flights_.begin(); flight != flights_.end();) {
 		if (++flight->age >= kFlightFrames) {
 			score_ += 100;
@@ -844,6 +969,9 @@ void GameScene::UpdateSamples() {
 		} else {
 			++flight;
 		}
+	}
+	if (score_ != scoreBeforePickup) {
+		audio_->Play(SceneAudio::Pickup, 0.42f);
 	}
 	for (auto sample = samples_.begin(); sample != samples_.end();) {
 		const Vec2 diff = Sub(player_, sample->position);
@@ -883,10 +1011,21 @@ void GameScene::UpdateTitle() {
 	UpdateGeometry();
 }
 
+void GameScene::ResetRun() {
+	hp_ = maxHp_ = kStartHp;
+	score_ = 0;
+	won_ = false;
+	flights_.clear();
+	aim_ = {0, 1};
+	wasRightMouseDown_ = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+	LoadRoom(1);
+}
+
 void GameScene::Update() {
 	auto* input = KamataEngine::Input::GetInstance();
 	if (scene_ == Scene::Title) {
 		if (input->TriggerKey(DIK_SPACE)) {
+			audio_->Play(SceneAudio::Confirm, 0.45f);
 			scene_ = Scene::Gameplay;
 			LoadRoom(1);
 		} else {
@@ -895,13 +1034,18 @@ void GameScene::Update() {
 		return;
 	}
 
+	if ((won_ || hp_ <= 0) && input->TriggerKey(DIK_SPACE)) {
+		audio_->Play(SceneAudio::Confirm, 0.45f);
+		scene_ = Scene::Title;
+		titlePatrolAngle_ = 0.0f;
+		ResetRun();
+		titleStartedAt_ = Clock::now();
+		return;
+	}
+
 #ifdef _DEBUG
 	if (input->TriggerKey(DIK_R)) {
-		hp_ = maxHp_ = kStartHp;
-		score_ = 0;
-		won_ = false;
-		flights_.clear();
-		LoadRoom(1);
+		ResetRun();
 		return;
 	}
 
@@ -945,6 +1089,9 @@ void GameScene::Update() {
 		hostile_.clear();
 		doorsOpen_ = true;
 		won_ = room_ == 3;
+		if (won_) {
+			audio_->SetMusic(SceneAudio::Count);
+		}
 	}
 	if (room_ < 3 && doorsOpen_ && samples_.empty() && player_.y >= 12.1f && std::abs(player_.x) < 1.6f) {
 		LoadRoom(room_ + 1);
@@ -1102,10 +1249,12 @@ void GameScene::DrawScoreUI() {
 	}
 	if (hp_ <= 0) {
 		gameOverUI_->Draw();
+		returnTitleUI_->Draw();
 		return;
 	}
 	if (won_) {
 		gameClearUI_->Draw();
+		returnTitleUI_->Draw();
 		return;
 	}
 	if (room_ == 1) {
