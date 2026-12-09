@@ -109,7 +109,7 @@ private:
 	float baseCameraDistance_ = 0.0f;
 	Vec2 shakeOffset_{};
 	int shakeFrames_ = 0;
-	std::array<std::unique_ptr<KamataEngine::Model>, 5> playerModels_;
+	std::array<std::unique_ptr<KamataEngine::Model>, 3> playerModels_;
 	std::unique_ptr<KamataEngine::Model> enemyModel_, enemySmallModel_;
 	std::unique_ptr<KamataEngine::Model> blockModel_;
 	std::unique_ptr<KamataEngine::Model> groundModel_;

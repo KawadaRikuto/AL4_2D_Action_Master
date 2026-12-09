@@ -20,7 +20,7 @@ int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 	// testメッセージ
 
 	// エンジンの初期化
-	KamataEngine::Initialize(L"LE2B_07_カワダ_リクト");
+	KamataEngine::Initialize(L"LE2C_08_カワダ_リクト_サバイバルダンジョン");
 
 	// 名前空間の使用
 	using namespace KamataEngine;

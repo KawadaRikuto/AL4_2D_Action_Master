@@ -76,7 +76,7 @@ void UpdateWorldTransform(KamataEngine::WorldTransform& t) {
 }
 
 struct GameScene::SceneAudio {
-	enum Sound { Title, Stage, Boss, Shot, Dash, Hit, Pickup, Confirm, Count };
+	enum Sound { Title, Stage, Boss, Shot, Hit, Pickup, Confirm, Count };
 
 	struct Clip {
 		std::vector<BYTE> samples;
@@ -107,8 +107,8 @@ struct GameScene::SceneAudio {
 			return;
 		}
 		constexpr std::array<const char*, Count> paths{
-		    "Resources/Audio/bgm_title.wav",      "Resources/Audio/bgm_stage.wav",     "Resources/Audio/bgm_boss.wav",          "Resources/Audio/se_player_shot.wav",
-		    "Resources/Audio/se_player_dash.wav", "Resources/Audio/se_player_hit.wav", "Resources/Audio/se_crystal_pickup.wav", "Resources/Audio/se_ui_confirm.wav",
+		    "Resources/Audio/bgm_title.wav",     "Resources/Audio/bgm_stage.wav",         "Resources/Audio/bgm_boss.wav",      "Resources/Audio/se_player_shot.wav",
+		    "Resources/Audio/se_player_hit.wav", "Resources/Audio/se_crystal_pickup.wav", "Resources/Audio/se_ui_confirm.wav",
 		};
 		for (std::size_t i = 0; i < paths.size(); ++i) {
 			LoadClip(clips[i], paths[i]);
@@ -195,8 +195,10 @@ GameScene::Tint* GameScene::Color(Paint paint) { return &colors_[static_cast<int
 
 void GameScene::Initialize() {
 	using namespace KamataEngine;
-	constexpr std::array<const char*, 5> playerParts{
-	    "playerBodyPart", "playerFacePart", "playerHairPart", "playerLensPart", "playerLightPart",
+	constexpr std::array<const char*, 3> playerParts{
+	    "playerBodyPart",
+	    "playerFacePart",
+	    "playerHairPart",
 	};
 	for (std::size_t i = 0; i < playerParts.size(); ++i) {
 		playerModels_[i].reset(Model::CreateFromOBJ(playerParts[i], true));
@@ -594,7 +596,6 @@ void GameScene::UpdatePlayer() {
 		dashFrames_ = kDashDuration;
 		dodgeInvulnerableFrames_ = kDashDuration + kDodgeGraceFrames;
 		dashCooldown_ = kDashCooldownFrames;
-		audio_->Play(SceneAudio::Dash, 0.34f);
 	}
 	player_ = Slide(player_, dashFrames_ > 0 ? Scale(dashDirection_, 0.32f) : Scale(direction, 0.13f), kPlayerRadius);
 }
